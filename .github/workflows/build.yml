@@ -599,8 +599,14 @@ jobs:
           fi
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -x "$apksigner"
-          report=$(LC_ALL=C "$apksigner" verify --print-certs "${apks[0]}")
-          actual=$(printf '%s\n' "$report" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p')
+          report=$(LC_ALL=C "$apksigner" verify --verbose --print-certs --print-certs-pem "${apks[0]}")
+          signers=$(sed -nE 's/^Number of signers: ([0-9]+)$/\1/p' <<< "$report")
+          if [[ "$signers" != 1 || $(grep -Fxc -- '-----BEGIN CERTIFICATE-----' <<< "$report") != 1 ||
+                $(grep -Fxc -- '-----END CERTIFICATE-----' <<< "$report") != 1 ]]; then
+            echo '::error::APK 必须恰有一个经验证的签名证书'
+            exit 1
+          fi
+          actual=$(openssl x509 -outform DER <<< "$report" | sha256sum | awk '{print $1}')
           actual_lower=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
           expected_lower=$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')
           if ! [[ "$actual" =~ ^[[:xdigit:]]{64}$ ]] ||

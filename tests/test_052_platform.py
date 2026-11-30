@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -95,7 +96,7 @@ class AndroidSigningTests(unittest.TestCase):
         apk.write_bytes(b'not an APK')
         verifier = self.root / 'build-tools' / '34' / 'apksigner'
         verifier.parent.mkdir(parents=True)
-        verifier.write_text('#!/bin/sh\ntest "$*" = "verify --print-certs bin/fixture.apk" || exit 2\n'
+        verifier.write_text('#!/bin/sh\ntest "$*" = "verify --verbose --print-certs --print-certs-pem bin/fixture.apk" || exit 2\n'
                             'printf "%s\\n" "$REPORT"\nexit "$STATUS"\n')
         verifier.chmod(0o700)
         aapt = verifier.parent / 'aapt'
@@ -106,15 +107,21 @@ arch=arm
 echo "native-code: '${arch}64-v8a' '${arch}eabi-v7a'"
 ''')
         aapt.chmod(0o700)
-        digest = '1a' * 32
-        report = 'Signer #1 certificate SHA-256 digest: ' + digest
-        for expected, output, code, ok in [('', report, '0', True), ('', '', '0', False),
-                                           ('', report, '1', False),
-                                           ('', report + '\n' + report.replace('#1', '#2'), '0', False),
-                                           (digest, '', '0', False),
-                                           ('0' * 64, report, '0', False), (digest, report, '1', False),
-                                           (digest, report + '\n' + report.replace('#1', '#2'), '0', False),
-                                           (digest.upper(), report, '0', True)]:
+        pem = subprocess.check_output([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=fixture', '-keyout', os.devnull,
+        ], text=True, stderr=subprocess.DEVNULL).strip()
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        count = 'Number of signers: 1\n'
+        report = count + 'V2 Signer: certificate SHA-256 digest: ' + digest + '\n' + pem
+        for expected, output, code, ok in [
+            ('', report, '0', True), (digest.upper(), report, '0', True),
+            (digest, report.replace('V2 Signer:', 'Signer #1'), '0', True),
+            ('', '', '0', False), ('', pem, '0', False), ('', count + digest, '0', False),
+            ('', count + '-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----', '0', False),
+            ('', report + '\n' + pem, '0', False), ('', report.replace(count, 'Number of signers: 2\n'), '0', False),
+            ('', report, '1', False), (digest, report, '1', False), ('0' * 64, report, '0', False),
+        ]:
             with self.subTest(expected=expected, output=output, code=code):
                 proc = self.run_step('整理Android产物', 'sha256sum() { shasum -a 256 "$@"; }\n',
                                      EXPECTED_SHA256=expected, REPORT=output, STATUS=code)
