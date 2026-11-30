@@ -588,6 +588,20 @@ jobs:
           fi
           echo "LOG_FILE=$LOG_FILE" >> "$GITHUB_ENV"
 
+      - name: 固定发布标签到本次提交
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="refs/tags/$VERSION"
+          git check-ref-format "$ref"
+          if ! git -c push.followTags=false push origin "$GITHUB_SHA:$ref"; then
+            git fetch --no-tags origin "$ref"
+            if [[ "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" != "$GITHUB_SHA" ]]; then
+              echo '::error::Release tag does not point to the workflow commit'
+              exit 1
+            fi
+          fi
+
       - name: 创建release
         uses: softprops/action-gh-release@v2
         with:
