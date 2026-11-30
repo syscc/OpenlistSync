@@ -163,7 +163,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         build = next(s for s in steps if s.get('id') == 'build-image')
         extract = next(s for s in steps if s.get('name') == '从镜像中提取可执行文件')
         self.assertIn('push-by-digest=true', build['with']['outputs'])
-        self.assertEqual(extract['env']['IMAGE_DIGEST'], '${{ steps.build-image.outputs.digest }}')
+        self.assertEqual(extract['env']['IMAGE_DIGEST'],
+                         '${{ needs.get-version.outputs.REUSE_DIGEST || steps.build-image.outputs.digest }}')
         self.assertEqual(extract['env']['TARGET_PLATFORM'], '${{ matrix.platform }}')
         digest = 'sha256:' + 'a' * 64
         env = dict(WORKFLOW['env'], PATH=os.defpath, TARGET_PLATFORM='linux/386', PLATFORM_PAIR='linux-386',
@@ -192,6 +193,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     with tarfile.open(archive) as packed:
                         self.assertEqual(packed.getnames(), ['openlistsync'])
                         self.assertEqual(packed.extractfile('openlistsync').read(), payload)
+
+    def test_recovery_checks_published_source_and_never_pushes_an_image_or_manifest(self):
+        reuse, normal = '${{ inputs.reuse_v040_image }}', '${{ !inputs.reuse_v040_image }}'
+        version = JOBS['get-version']
+        proof = next(s for s in version['steps'] if s.get('id') == 'reuse')
+        self.assertEqual(proof['if'], reuse)
+        self.assertEqual(version['outputs']['REUSE_DIGEST'], '${{ steps.reuse.outputs.digest }}')
+        self.assertIn('git diff --quiet "$PUBLISHED_SOURCE" "$GITHUB_SHA"', proof['run'])
+        self.assertIn("'v0.4.0,latest'", proof['run'])
+        build = next(s for s in JOBS['build-docker']['steps'] if s.get('id') == 'build-image')
+        merge = {s['name']: s for s in JOBS['merge-docker']['steps']}
+        self.assertEqual(build['if'], normal)
+        self.assertEqual(merge['创建清单并推送']['if'], normal)
+        verify = merge['验证既有清单（只读）']
+        self.assertEqual(verify['if'], reuse)
+        self.assertEqual(verify['env']['EXPECTED_DIGEST'], '${{ needs.get-version.outputs.REUSE_DIGEST }}')
+        self.assertEqual(verify['shell'], 'python')
+        self.assertIn("for tag in ('v0.4.0', 'latest')", verify['run'])
 
 
 if __name__ == '__main__':
