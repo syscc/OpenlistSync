@@ -3,9 +3,13 @@ import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { ArrowLeft } from "@lucide/vue";
-import { jobGetTaskItem } from "@/api/job";
+import { jobGetTaskItem, jobRetryFiles } from "@/api/job";
+import { taskDetailQuery } from "@/utils/taskDetailQuery";
+import { useRetryRefresh } from '@/utils/useRetryRefresh';
+import RetryOutcome from './components/RetryOutcome.vue';
 import taskItemStatus, { taskItemStatusKeys } from "@/utils/taskItemStatus";
 import { parseSize, parseTime } from "@/utils/utils";
+import { ElMessage } from "element-plus";
 import menuRefresh from "./components/menuRefresh.vue";
 
 const route = useRoute();
@@ -23,26 +27,37 @@ const params = ref({
   pageNum: 1,
   status: null,
   type: null,
+  rapidUpload: 0,
 });
 const loading = ref(false);
+const loadFailed = ref(false);
+const retryLoading = ref(false);
+const retryAllLoading = ref(false);
 
+let generation = 0;
+const followRetry = useRetryRefresh(() => getTaskItemList());
+const queued = res => { ElMessage.success(res.msg || t('taskDetail.retryQueued')); followRetry([], true); };
 const getTaskItemList = () => {
   if (params.value.taskId == null) return;
   loading.value = true;
-  const query = { ...params.value };
-  if (query.status === null || query.status === "") delete query.status;
-  if (query.type === null || query.type === "") delete query.type;
-    jobGetTaskItem(query)
+  loadFailed.value = false;
+  const request = ++generation;
+  jobGetTaskItem(taskDetailQuery(params.value))
     .then((res) => {
+      if (request !== generation) return;
       const data = res.data || { dataList: [], count: 0 };
       data.dataList = data.dataList || [];
       data.dataList.forEach((item) => {
         item.progress = Math.min(parseInt(item.progress || 0), 100);
       });
       taskItemData.value = data;
+      followRetry(data.dataList);
+    })
+    .catch(() => {
+      if (request === generation) { loadFailed.value = true; taskItemData.value = { count: 0, dataList: [] }; }
     })
     .finally(() => {
-      loading.value = false;
+      if (request === generation) loading.value = false;
     });
 };
 
@@ -64,6 +79,22 @@ const filterChange = () => {
 const handleCurrentChange = (value) => {
   params.value.pageNum = value;
   getTaskItemList();
+};
+
+const retryAll = () => {
+  if (retryAllLoading.value || params.value.taskId == null) return;
+  retryAllLoading.value = true;
+  jobRetryFiles(params.value.taskId)
+    .then(queued)
+    .finally(() => { retryAllLoading.value = false; });
+};
+
+const retryItem = (itemId) => {
+  if (retryLoading.value || params.value.taskId == null) return;
+  retryLoading.value = true;
+  jobRetryFiles(params.value.taskId, itemId)
+    .then(queued)
+    .finally(() => { retryLoading.value = false; });
 };
 </script>
 
@@ -87,14 +118,17 @@ const handleCurrentChange = (value) => {
         <el-option :label="$t('taskDetail.delete')" :value="1" />
         <el-option :label="$t('taskDetail.move')" :value="2" />
       </el-select>
+      <el-checkbox v-model="params.rapidUpload" :true-value="1" :false-value="0" @change="filterChange">{{ t('taskDetail.rapidOnly') }}</el-checkbox>
+      <el-button type="primary" plain size="small" :loading="retryAllLoading" @click="retryAll">{{ t('taskDetail.retryAll') }}</el-button>
     </div>
 
-    <div class="task-item-list" v-loading="loading">
-      <div v-if="!loading && taskItemData.dataList.length === 0" class="mobile-empty">{{ $t("taskDetail.mobileNoItems") }}</div>
+    <div class="task-item-list" v-loading="loading || retryLoading || retryAllLoading">
+      <p v-if="loadFailed" class="mobile-empty" role="alert">{{ t('error') }}</p>
+      <div v-else-if="!loading && taskItemData.dataList.length === 0" class="mobile-empty">{{ $t("taskDetail.mobileNoItems") }}</div>
 
       <article v-for="item in taskItemData.dataList" :key="item.id" class="task-item-card">
         <div class="task-item-header">
-          <h2>{{ item.fileName || item.dstPath }}</h2>
+          <h2>{{ item.fileName || item.dstPath }} <el-tag v-if="item.rapidUpload === 1" type="success" size="small">{{ t('taskDetail.rapid') }}</el-tag></h2>
           <div :class="`operation-type type-${item.type}`">{{ typeText(item) }}</div>
         </div>
 
@@ -132,6 +166,14 @@ const handleCurrentChange = (value) => {
           <span>{{ $t("common.reason") }}</span>
           {{ item.errMsg }}
         </div>
+        <RetryOutcome :item="item" />
+        <el-button
+          v-if="item.status == 7 && ![0, 1, 2].includes(item.retryStatus) && !item.isPath && [0, 1, 2].includes(item.type)"
+          type="primary"
+          size="small"
+          :loading="retryLoading"
+          @click="retryItem(item.id)"
+        >{{ $t("taskDetail.retryFile") }}</el-button>
       </article>
     </div>
 

@@ -20,7 +20,9 @@ __pycache__
 *.pid
 
 # Docs and extra dockerfiles not needed at runtime
-dockerfiles
+dockerfiles/*
+!dockerfiles/install-storage-wheels.sh
+apiServer
 README
 README/**
 doc

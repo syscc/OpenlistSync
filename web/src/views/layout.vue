@@ -1,11 +1,11 @@
 <script setup>
 import { nextTick, onMounted, ref, watch } from 'vue';
-import Cookies from 'js-cookie';
 import { useMediaQuery } from '@vueuse/core';
 import { useRoute } from 'vue-router';
 import appHeader from '@/views/components/appHeader.vue';
 import appLeft from './components/appAside.vue';
 import { saveLanguage } from '@/api/system';
+import { getUser } from '@/api/user';
 import { useAppStore } from '@/store/useAppStore';
 let isCollapse = ref(false);
 const isMobile = useMediaQuery('(max-width: 768px)');
@@ -22,9 +22,13 @@ watch(() => route.fullPath, async () => {
         appMainRef.value.scrollLeft = 0;
     }
 });
-onMounted(() => {
-    if (Cookies.get(appStore.cookieName)) {
-        saveLanguage(localStorage.getItem('lang') || 'zh-CN').catch(() => {})
+onMounted(async () => {
+    try {
+        const response = await getUser();
+        appStore.set('user', response.data);
+        await saveLanguage(localStorage.getItem('lang') || 'zh-CN').catch(() => {});
+    } catch {
+        appStore.set('user', null);
     }
 })
 </script>

@@ -34,6 +34,22 @@ export function testProxyServer(data = {}) {
   });
 }
 
+export function getSettings() {
+  return request({ url: "/settings", method: "get", headers: { isMask: false } });
+}
+
+export function saveSettings(settings) {
+  return request({ url: "/settings", method: "put", headers: { isMask: false }, data: { settings } });
+}
+
+export function getApiKey(scope = "general") {
+  return request({ url: "/settings/api-key", method: "get", params: { scope }, headers: { isMask: false } });
+}
+
+export function updateApiKey(data) {
+  return request({ url: "/settings/api-key", method: "put", headers: { isMask: false }, data });
+}
+
 export function saveLanguage(language) {
   return request({
     url: "/language",

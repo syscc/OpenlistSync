@@ -42,6 +42,11 @@ export function getUser() {
 
 export const user = getUser;
 
+// Rename the current account; the server retains the existing HttpOnly session cookie.
+export function updateUserName(userName) {
+  return request({ url: "/user", method: "put", headers: { isMask: false }, data: { userName } });
+}
+
 // 修改当前用户密码
 export function putUser(data) {
   return request({

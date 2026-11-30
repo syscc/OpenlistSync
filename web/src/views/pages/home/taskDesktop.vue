@@ -4,12 +4,14 @@ import { useRoute, useRouter } from "vue-router";
 import { jobDeleteTask, jobGetTask, jobPut } from "@/api/job";
 import menuRefresh from "./components/menuRefresh.vue";
 import taskCurrent from "./components/taskCurrent.vue";
+import taskHistoryStats from "./components/taskHistoryStats.vue";
 import taskStatus from "@/utils/taskStatus";
 import { parseTime } from "@/utils/utils";
 import { ArrowLeft, CirclePlay, Eye, Trash2 } from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
+import JobLinks from "./components/jobLinks.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -29,6 +31,7 @@ const params = ref({
 const loading = ref(false);
 const btnLoading = ref(false);
 const runLoading = ref(false);
+const expandedTaskIds = ref([]);
 const currentHeight = ref(0);
 
 const getTaskList = () => {
@@ -106,6 +109,8 @@ const handleCurrentChange = (val) => {
   getTaskList();
 };
 
+const handleExpandChange = (_row, rows) => { expandedTaskIds.value = rows.map(row => row.id); };
+
 const currentChange = (val) => {
   currentHeight.value = val;
   getTaskList();
@@ -117,16 +122,22 @@ const currentChange = (val) => {
     <div class="top-box">
       <div class="top-box-left">
         <el-button plain :icon="ArrowLeft" size="small" @click="goback">{{ $t("common.back") }}</el-button>
+        <JobLinks size="small" />
         <el-button type="primary" :icon="CirclePlay" size="small" :loading="runLoading" @click="runJob">
           {{ $t("home.manualRun") }}
         </el-button>
       </div>
-      <div class="top-box-title">{{ $t("task.jobDetail") }}</div>
+      <div class="top-box-title">{{ $t("task.jobDetail") }} · #{{ params.id }}</div>
       <menuRefresh :loading="loading" :autoRefresh="false" :needShow="1" @getData="getTaskList" />
     </div>
     <taskCurrent @currentChange="currentChange" class="task-current" :style="`height: ${currentHeight}px;`" :jobId="String(params.id || '')" />
     <div class="table-box" :style="`height: calc(100% - 117px - ${currentHeight}px);`">
-      <el-table class="task-table" :data="taskData.dataList" height="100%" v-loading="loading" :empty-text="$t('task.noTask')">
+      <el-table row-key="id" :expand-row-keys="expandedTaskIds" class="task-table" :data="taskData.dataList" height="100%" v-loading="loading" :empty-text="$t('task.noTask')" @expand-change="handleExpandChange">
+        <el-table-column type="expand">
+          <template #default="scope">
+            <taskHistoryStats v-if="scope.row.fileStats" :task="scope.row" />
+          </template>
+        </el-table-column>
         <el-table-column type="index" :label="$t('task.serial')" align="center" width="70" />
         <el-table-column prop="status" :label="$t('task.status')" width="140">
           <template #default="scope">

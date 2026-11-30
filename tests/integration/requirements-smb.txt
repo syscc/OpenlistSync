@@ -1,0 +1,5 @@
+# Standalone loopback file server and client; not for runtime or release images.
+--only-binary :all:
+impacket==0.13.1
+smbprotocol>=1.15,<2
+cryptography>=43,<50

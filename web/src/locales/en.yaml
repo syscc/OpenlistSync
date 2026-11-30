@@ -76,6 +76,8 @@ user:
   newPasswd2Rule: Please enter new password again
   newPasswd2Error: Passwords do not match
   success: Updated
+  rename: Change username
+  renameSuccess: Username updated
 header:
   setPwd: Change Password
   logout: Log out
@@ -101,6 +103,14 @@ home:
   newJob: New Job
   runAll: Run All
   runAllConfirm: Run all enabled jobs?
+  disableAll: Disable all
+  enableAll: Enable all
+  disableAllConfirm: Disable all scheduled jobs? Manual-only jobs will be kept.
+  enableAllConfirm: Enable all scheduled jobs? Manual-only jobs will be kept.
+  bulkFailed: 'Could not change these jobs: {ids}'
+  collapseAll: Collapse all
+  expandAll: Expand all
+  jobId: Job ID
   jobName: Name
   status: Status
   sourcePath: Source Path
@@ -116,6 +126,11 @@ home:
   editDisabledTip: Disable the job before editing
   method: Sync Method
   methodView: Sync Method
+  sourceMode: Source Directory Mode
+  sourceModeFull: Full comparison
+  sourceModeFullTip: Scan and compare the target directory on every run
+  sourceModeIncremental: Snapshot incremental
+  sourceModeIncrementalTip: Use a source snapshot after the first and periodic full comparisons; set the full-scan period with source_full_scan_days
   onlyAdd: Add only
   onlyAddTip: Copy files that do not exist in the target path
   fullSync: Full sync
@@ -175,6 +190,11 @@ home:
   cronGuide: View cron guide
   minute: minutes
   second: seconds
+  lastRun: Last Run
+  noLastRun: No run history
+  executionTime: Executed At
+  duration: Duration
+  successRate: Success Rate
   intervalRequired: Interval is required for interval jobs
   cronRequired: At least one cron field is required
   requiredSource: Please select a source path
@@ -227,6 +247,9 @@ current:
   abortConfirm: Running or waiting items will be canceled. Completed items are not affected. Continue?
   abortSent: Abort command sent. Please wait.
 taskDetail:
+  rapid: Instant upload
+  rapidOnly: Instant uploads only
+  rapidSubset: Of successful files, instant uploads
   mobileItemCount: "{count} file tasks"
   mobileNoItems: No matching file tasks
   title: Task Details
@@ -243,7 +266,19 @@ taskDetail:
   create: Create
   copy: Copy
   failedReason: Failed, reason
+  retryFile: Retry this file
+  retryAll: Retry all failed items
+  retryQueued: Failed-item retry queued
+  lastRetry: "Retry #{id}"
+  processedFiles: "{count} files processed"
+  endTime: End Time
+  unrecorded: Not recorded
+  filesCount: "{count}"
 engine:
+  copyConcurrency: Concurrent copies
+  copyConcurrencyRule: Concurrent copies must be an integer from 1 to 100
+  builtin: Built-in storage engine
+  protected: System engine. Editing and removal are disabled.
   loading: Loading
   openlistMode: OpenList
   scrapingMode: Scraping Settings
@@ -260,6 +295,93 @@ engine:
   addressRule: Please enter URL
   tokenRule: Please enter token copied from OpenList admin settings
   deleteConfirm: This engine will be permanently deleted. Make sure no job is using it. Continue?
+mount:
+  manage: Manage storage directories
+  add: Add storage directory
+  edit: Edit storage directory
+  refresh: Refresh
+  loadError: Could not load the list. Refresh to try again.
+  empty: No storage directories yet. Add one to make it available to jobs.
+  removeConfirm: 'Remove the mount “{name}”? Jobs that use this directory will no longer run.'
+  files: Cloud files
+  rename: Rename
+  operationFailed: Cloud operation failed
+  otherFolder: Select another cloud mount or folder.
+  name: Name
+  driver: Storage type
+  concurrency: Concurrent copies
+  cacheDays: Directory scan cache (days)
+  cacheDaysHint: 0 disables caching; -1 never expires. External changes require a fresh scan.
+  drivers:
+    local: Local directory
+    smb: SMB
+    ftp: FTP
+    sftp: SFTP
+    aliyun: Aliyun Drive
+    crypt: Encrypted directory
+  parent: Parent directory
+  root: Root directory
+  noFolders: No subdirectories
+  selectFolder: Select this directory
+  switchRoot: Browse from configured path
+  backToRoot: Back to storage root
+  createFolderError: Could not create this directory. Check the connection and try again.
+  testSftpFirst: Test the SFTP connection and confirm the host fingerprint before browsing.
+  cryptWarning: Use a dedicated directory. Existing plaintext files are not encrypted automatically. Back up the key separately. If both the key and the database are lost, encrypted files cannot be recovered.
+  longNames: Encrypted names support up to 4096 UTF-8 bytes. Names over 139 bytes need companion name records. Copy these records with the encrypted data when moving a backup. Older versions cannot restore these names. Unencrypted folder names still follow the underlying storage limits.
+  cryptLocked: The name, driver, target folder, encryption key and directory name settings cannot be changed after saving.
+  backingChanged: The backing mount changed. Refresh the mount list and reopen the picker.
+  target: Backing mount
+  noTargets: Add a non-encrypted mount first
+  targetPath: Target folder
+  key: Encryption key
+  keySaved: Key saved
+  encryptNames: Encrypt directory names
+  host: Host
+  port: Port
+  username: Username
+  auth: Authentication method
+  password: Password
+  private_key: SSH private key
+  timeout: Connection timeout (seconds)
+  fingerprint: SSH host key fingerprint
+  pasteKey: Paste new private key (visible text)
+  hideKey: Hide private key
+  passphrase: Private key passphrase
+  kept: Leave blank to keep saved credentials
+  passive: Passive mode
+  tls: Explicit TLS
+  share: Share name
+  domain: Domain
+  findHost: Find SMB devices
+  findShare: List available shares
+  noneFound: No results. You can enter the value manually.
+  test: Test SFTP connection
+  tested: Connection test succeeded
+  qr: QR code authorization
+  direct: Own application
+  startScan: Get authorization QR code
+  scanHint: Scan with the Aliyun Drive app and confirm access.
+  authPage: Open authorization page
+  authError: Authorization failed or expired. Request another QR code.
+  authorized: Authorized
+  notAuthorized: Not authorized
+  drive: Drive space
+  resource: Resource library
+  default: Default drive
+  backup: Backup drive
+  removeWay: Removal method
+  trash: Move to trash
+  permanent: Delete permanently
+  rapidUpload: Enable hash-based instant upload
+  rapidUploadLargerThan: Instant upload for files larger than
+  invalidName: Enter a name other than a dot or double dot, without slashes, colons or control characters.
+  needRoot: Enter or select a local root directory.
+  needHost: Enter a host and a valid port.
+  needShare: Enter or select an SMB share name.
+  needSftpAuth: Enter an SSH username and its password or private key.
+  needAuth: Complete QR authorization or enter the full credentials for your application.
+  needCrypt: Select a backing mount and enter an encryption key.
 engineScraping:
   defaultEngine: Default Engine
   defaultEnginePlaceholder: Select the OpenList engine to open by default
@@ -429,6 +551,45 @@ notify:
   titleName: Title Field
   needContent: Need Content
   contentName: Content Field
+  onlyFailed: Notify on failure only
+  remark: Note
+  optional: Optional
+  requestDetails: Request details
+  revealRequest: Show and edit headers and body
+  requestHeaders: Request headers
+  requestBody: Request body
+  headersPlaceholder: 'JSON object or one key: value per line'
+  bodyPlaceholder: JSON object, key-value lines, or plain text, depending on the content type
+  templateTip: The URL and body support $title and $content placeholders.
+  barkPush: Device key or push URL
+  barkFields:
+    group: Group
+    sound: Sound
+    icon: Icon URL
+    url: Link URL
+    level: Notification level
+    isArchive: Archive messages
+  barkLevels:
+    passive: Passive
+    active: Active
+    timeSensitive: Time-sensitive
+    critical: Critical
+  pushPlusToken: pushPlus Token
+  pushPlusFields:
+    topic: Group code
+    template: Message template
+    channel: Delivery channel
+    webhook: Webhook code
+    callbackUrl: Callback URL
+    to: Recipient
+  pushPlusChannels:
+    wechat: WeChat
+    webhook: Webhook
+    cp: WeCom app
+    mail: Email
+    sms: SMS
+  pushDeerKey: PushKey
+  pushDeerUrl: Push endpoint
   sendKey: SendKey
   webhook: WebHook
   notSendNull: Ignore empty sync
@@ -454,18 +615,42 @@ notify:
     dingTalk: DingTalk Bot
     weCom: WeCom App
     lark: Lark Bot
+    advancedCustom: Advanced custom
+    bark: Bark
+    pushPlus: pushPlus
+    pushDeer: PushDeer
 refresh:
   auto: Auto refresh
   manual: Refresh now
 theme:
   toggle: Toggle color theme
 pathSelect:
+  newFolder: Create subdirectory
   title: Select Directory
   selectFirst: Select a path first
 setting:
   title: Settings
   subtitle: Manage your account, network, rules, notifications, and runtime information
   accountSecurity: Account & Security
+  runtimeTitle: Runtime Settings & API Keys
+  taskSave: Job history retention (days)
+  timeout: Request timeout (seconds)
+  fullScanDays: Full source scan interval (days)
+  aliyunAuthServer: Aliyun authorization server
+  anonymousStats: Anonymous statistics
+  anonymousStatsHint: Off by default. When enabled, only the file count and bytes from successful transfers are sent to taoapi.dr34m.cn. No account, name, or path is included.
+  runtimeSaved: Runtime settings saved
+  apiKeys: API Keys
+  apiKeyWarning: A key is shown only once after creation or reset. Copy and store it securely; it cannot be viewed again after closing this page.
+  apiKeyScope:
+    general: General access
+    execute: Execute jobs
+  keyReset: Reset
+  keyOneTime: This key is shown once. Copy it now.
+  keyCopy: Copy key
+  keyCopied: Key copied
+  keyCopyFailed: Copy failed. Check browser clipboard permissions.
+  keyExample: Example (replace the placeholder with your key)
   proxyServer: Proxy Server
   globalExclude: Global Excludes
   notifications: Notifications
@@ -497,6 +682,29 @@ setting:
   version: "OpenListSync version: __version_placeholder__"
   github: Project (GitHub)
   issues: Issues (GitHub)
+jobLinks:
+  title: Job Links
+  add: Add Link
+  source: Source job
+  targets: Target jobs
+  condition: Trigger condition
+  success: On success
+  finished: On completion
+  minutes: Delay in minutes (0 = immediate)
+  logs: Run history
+  clear: Clear history
+  clearAll: Clear all history
+  dispatchedAt: Triggered at
+  target: Target
+  result: Result
+  empty: No link rules
+  emptyLog: No run history
+  confirmTitle: Confirm action
+  confirmRemove: Remove this link rule?
+  confirmClear: Clear run history?
+  done: Action completed
+  refresh: Refresh
+
 taskStatus:
   waiting: Waiting
   syncing: Syncing

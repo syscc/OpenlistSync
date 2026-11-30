@@ -35,10 +35,30 @@ disable_fail: 禁用定时任务失败，原因为：{}
 cancel_fail: 取消任务过程中失败，原因为：{}
 disable_then_edit: 请先禁用任务才能编辑
 disabled_job_cannot_run: 禁用的作业不能运行
+move_dir_unverified: "无法确认源目录为空：{}"
+move_dir_cleanup_failed: "源目录清理未完成：{}"
+move_dir_cleanup_unsupported: "作业 {}：存储不支持非递归的空目录删除，已保留源子目录。"
+sync_remove_canceled: 作业已中止或扫描失败，已取消删除
+sync_cancel_unconfirmed: 引擎未确认传输已取消，请检查远端任务。
+sync_identity_missing: 无法确认作业配置，未执行删除。
+sync_identity_changed: 同步期间作业配置已变化，未执行删除。
+move_identity_unverified: 无法确认源与目标是两个独立的存储位置，已保留源文件。如需在这两个挂载之间传输，请使用复制模式。
+sync_delivery_verified: "已重新列举目标并确认文件送达。引擎原始错误：{}"
+crypt_name_conflict: 加密名称与已有数据冲突，未覆盖原文件。
+crypt_name_record_invalid: 长名称配套记录缺失、损坏或密钥不匹配。
+crypt_name_too_long: 加密名称不能超过 4096 个 UTF-8 字节。
+crypt_path_busy: 另一项操作正在写入此加密路径。
+sync_target_conflict: 目标路径被保留的文件或目录占用，未覆盖数据。
+sync_target_changed: 扫描后目标文件已变化或超出大小范围，未执行删除。
+local_path_protected: 所选路径受保护或含有受保护的文件。
 cannot_disable_manual_job: 不可禁用仅手动作业
 file_size_invalid: 文件大小过滤值必须是非负整数（字节）
 file_size_range_invalid: 文件大小过滤下限不能大于上限
+runtime_settings_invalid: 运行设置中包含不支持的选项或无效的值
+runtime_settings_write_failed: 无法读取或保存配置文件，运行设置未更改
 notify_config_invalid: 通知配置不完整或格式错误
+notify_invalid_only_failed: 仅失败通知的开关值必须为 0 或 1
+notify_invalid_remark: 通知备注必须是文本
 notify_method_invalid: 不支持的通知方式
 notify_response_invalid: 通知服务返回了无法识别的响应
 notify_request_failed: 通知服务请求失败
@@ -101,3 +121,40 @@ hms: "{} 小时 {} 分 {} 秒"
 task_end_msg_error: 失败原因为：{}
 notify_error: 发送通知过程中失败，原因为：{}
 notify_test_msg: 这是一条由您自己发送的 OpenListSync 测试消息，当你看到这条消息，说明你的配置是正确可用的。
+api_key_unknown_action: API 密钥范围或操作无效
+api_key_enable_first: 请先启用 API 密钥再重置
+api_key_invalid: API 密钥无效或无权执行此操作
+user_name_exists: 用户名已被使用
+invalid_username: 用户名须由 1 至 64 个可见字符组成
+link_job_missing: 源作业或目标作业不存在
+link_cycle: 作业联动不能形成循环
+link_select_jobs: 请选择一个源作业和至少一个目标作业
+link_invalid_condition: 作业联动条件无效
+link_invalid_delay: 延迟必须是非负整数
+link_invalid_action: 未知的联动操作
+link_target_disabled: 目标作业已停用
+link_updating: 目标作业忙，已跳过
+link_start_failed: 目标作业未启动
+link_interrupted: 启动被中断，未重复执行
+android_shell_local_only: 仅已认证的本机应用壳页面可执行此操作。
+android_shell_nav_label: OpenListSync 页面
+android_shell_tab_logs: 日志
+android_shell_tab_web: 网页
+android_shell_log_title: OpenListSync 运行日志
+android_shell_web_title: OpenListSync 网页
+android_shell_clear: 清空
+android_shell_reset_password: 重置密码
+android_shell_confirm_reset: 确认重置管理员密码？新密码仅在此处显示。
+android_shell_resetting_password: 重置中...
+android_shell_password_label: "新密码（{userName}）"
+android_shell_password_copy_hint: 点击密码或复制按钮即可复制
+android_shell_copy: 复制
+android_shell_copied: 已复制
+android_shell_copy_failed: 复制失败，请长按手动复制
+android_shell_close: 关闭
+android_shell_reset_failed: "重置密码失败：{error}"
+android_shell_reset_unavailable: 密码重置暂时不可用。
+aliyun_rapid_upload_threshold_invalid: 秒传门槛必须是 0 至 2147483647 的整数，单位为 KB、MB 或 GB。
+cache_days_invalid: 目录缓存天数必须是 -1 至 2147483647 的整数。
+picker_invalid_directory_name: 目录名称无效。
+android_shell_password_reset_log: Android 壳页面重置了用户 {userName} 的密码。

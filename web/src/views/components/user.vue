@@ -1,11 +1,11 @@
 <script setup>
 import { ref, computed } from "vue";
-import { logout, editPwd } from "@/api/user";
+import { logout, editPwd, updateUserName } from "@/api/user";
 import { useAppStore } from "@/store/useAppStore";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, KeyRound, LogOut, UserRound } from "@lucide/vue";
+import { ChevronDown, KeyRound, LogOut, UserRound, Pencil } from "@lucide/vue";
 
 const appStore = useAppStore();
 const router = useRouter();
@@ -26,6 +26,21 @@ const form = ref({
 const formRef = ref();
 const loading = ref(false);
 const dialogShow = ref(false);
+const renameShow = ref(false);
+const renameLoading = ref(false);
+const userName = ref("");
+const showRename = () => { userName.value = appStore.user?.userName || ""; renameShow.value = true; };
+const renameUser = async () => {
+  const value = userName.value.trim();
+  if (!value || renameLoading.value) return;
+  renameLoading.value = true;
+  try {
+    const response = await updateUserName(value);
+    appStore.set("user", response.data);
+    renameShow.value = false;
+    ElMessage.success(t("user.renameSuccess"));
+  } finally { renameLoading.value = false; }
+};
 
 const validatePass2 = (rule, value, callback) => {
   if (value == "" || value == null) {
@@ -106,6 +121,10 @@ const submit = () => {
       </button>
       <template #dropdown>
         <el-dropdown-menu>
+          <el-dropdown-item @click="showRename">
+            <Pencil class="dropdown-icon" :size="16" aria-hidden="true" />
+            {{ $t("user.rename") }}
+          </el-dropdown-item>
           <el-dropdown-item @click="showPut">
             <KeyRound class="dropdown-icon" :size="16" :stroke-width="1.75" aria-hidden="true" />
             {{ $t("header.setPwd") }}
@@ -117,6 +136,11 @@ const submit = () => {
         </el-dropdown-menu>
       </template>
     </el-dropdown>
+
+    <el-dialog width="420px" :append-to-body="true" v-model="renameShow" :title="$t('user.rename')">
+      <el-input v-model="userName" maxlength="64" autocomplete="username" @keyup.enter="renameUser" />
+      <template #footer><el-button @click="renameShow = false">{{ $t("common.cancel") }}</el-button><el-button type="primary" :loading="renameLoading" :disabled="!userName.trim()" @click="renameUser">{{ $t("common.confirm") }}</el-button></template>
+    </el-dialog>
 
     <el-dialog width="520px" :append-to-body="true" v-model="dialogShow" :title="$t('header.setPwd')">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="120px">

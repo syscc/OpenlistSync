@@ -2,6 +2,9 @@ import re
 
 import requests
 
+from common.LNG import G
+from service.notify.transport import response_json, safe_request
+
 
 def send(sendKey, title, timeout, content=''):
     params = {
@@ -16,17 +19,13 @@ def send(sendKey, title, timeout, content=''):
             url = f'https://{num}.push.ft07.com/send/{sendKey}.send'
             params['tags'] = 'OpenListSync'
         else:
-            raise ValueError('Invalid sendkey format for sctp')
+            raise ValueError(G('notify_response_invalid'))
     else:
         url = f'https://sctapi.ftqq.com/{sendKey}.send'
 
     headers = {
         'Content-Type': 'application/json;charset=utf-8'
     }
-    r = requests.post(url, json=params, headers=headers, timeout=timeout)
-    if r.status_code != 200:
-        raise Exception(r.text)
-    else:
-        scRs = r.json()
-        if scRs['code'] != 0:
-            raise Exception(scRs['error'])
+    result = response_json(safe_request(requests.post, url, json=params, headers=headers, timeout=timeout))
+    if result.get('code') != 0:
+        raise ValueError(G('notify_response_invalid'))

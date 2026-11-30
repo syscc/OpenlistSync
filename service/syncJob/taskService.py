@@ -5,12 +5,13 @@ import time
 
 from common import commonUtils
 from common.LNG import G
-from mapper import jobMapper
+from mapper import jobMapper, jobLinkMapper
 from service.notify import notifyService
 from service.webhook import refreshService
+from service.system import syncStats
 
 
-def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=None):
+def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=None, silent=False):
     """
     任务状态更新，任务完成后的操作，此处status一定大于1
     :param taskId: 任务id
@@ -20,16 +21,34 @@ def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=N
     :param errMsg: 错误消息
     :return:
     """
-    duration = int(time.time() - createTime) if createTime else None
-    jobMapper.updateJobTaskStatus(taskId, status, errMsg)
-    notifyList = notifyService.getNotifyList(True)
+    endTime = int(time.time())
+    duration = int(endTime - createTime) if createTime is not None else None
+    if status not in (2, 3):
+        jobMapper.updateJobTaskStatus(taskId, status, errMsg)
+    elif silent:
+        jobLinkMapper.markTaskTerminal(taskId, status, errMsg)
+    else:
+        try:
+            queued = jobLinkMapper.finishAndEnqueue(taskId, status, errMsg, endTime)
+        except Exception:
+            # A failed dispatch commit must never be reported as a successful run.
+            logging.getLogger().exception(G('link_dispatch_failed'))
+            status = 6
+            errMsg = G('link_dispatch_failed')
+            jobMapper.updateJobTaskStatus(taskId, status, errMsg)
+        else:
+            if not queued:
+                return
+    notifyList = [] if silent else notifyService.getNotifyList(True)
     job = jobMapper.getJobByTaskId(taskId)
     contextExt = ''
     if taskList is not None:
-        hours, minutes, seconds = commonUtils.convertSeconds(duration)
-        durationText = G('hms').format(hours, minutes, seconds)
         sumSize = sum(item['fileSize'] for item in taskList[2] if item['fileSize'] is not None)
-        contextExt = G('task_end_msg_content_ext').format(durationText, commonUtils.convertBytes(sumSize))
+        if duration is not None:
+            hours, minutes, seconds = commonUtils.convertSeconds(duration)
+            durationText = G('hms').format(hours, minutes, seconds)
+            contextExt = G('task_end_msg_content_ext').format(
+                durationText, commonUtils.convertBytes(sumSize))
         taskNum = {
             'waitNum': 0,
             'runningNum': 0,
@@ -42,12 +61,18 @@ def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=N
         }
     else:
         taskNum = getCuTaskNum(taskId)
+    taskNum['endTime'] = endTime
     jobMapper.updateJobTaskNumMany([{
         'taskId': taskId,
         'taskNum': json.dumps(taskNum)
     }])
+    if status in (2, 3) and not silent and taskList is not None:
+        try:
+            syncStats.report(taskList[2])
+        except Exception:
+            pass  # Reporting must never affect task completion.
     statusName = G('task_status')[status]
-    if notifyList:
+    if not silent and notifyList:
         # 无需同步标识
         needNotSync = False
         if status == 2 and taskNum['allNum'] == 0:
@@ -65,7 +90,10 @@ def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=N
             content += G('task_end_msg_error').format(statusName)
         elif status == 6 and errMsg is not None:
             content += G('task_end_msg_error').format(errMsg)
+        hasFailure = status in (3, 5, 6) or taskNum['failNum'] > 0
         for notify in notifyList:
+            if notify.get('onlyFailed') and not hasFailure:
+                continue
             try:
                 notifyService.sendNotify(notify, title, content, needNotSync)
                 logging.getLogger().info(
@@ -74,11 +102,12 @@ def updateJobTaskStatus(taskId, status, errMsg=None, taskList=None, createTime=N
             except Exception as e:
                 logger = logging.getLogger()
                 logger.error(G('notify_error').format(str(e)))
-    try:
-        if status in [2, 3] and job:
-            threading.Thread(target=refreshService.refresh_after_task, args=(job, status)).start()
-    except Exception:
-        pass
+    if not silent:
+        try:
+            if status in [2, 3] and job:
+                threading.Thread(target=refreshService.refresh_after_task, args=(job, status)).start()
+        except Exception:
+            pass
 
 
 def getTaskList(req):
@@ -92,9 +121,21 @@ def getTaskList(req):
     :return: {id, jobId, status, runTime, createTime}
     """
     jobTaskList = jobMapper.getJobTaskList(req)
+    if isinstance(jobTaskList, dict):
+        data_list = jobTaskList.get('list', jobTaskList.get('dataList', []))
+    else:
+        data_list = jobTaskList
+
+    statsByTask = {item['id']: {} for item in data_list}
+    for row in jobMapper.getTaskFileStats([item['id'] for item in data_list]):
+        statsByTask.setdefault(row['taskId'], {})[row['operation']] = {
+            'count': row['num'],
+            'size': row['bytes'],
+        }
+
     # 需要更新任务数的列表（适配旧版本）
     needUpdateList = []
-    for item in jobTaskList['list']:
+    for item in data_list:
         if item['taskNum']:
             taskNum = json.loads(item['taskNum'])
         else:
@@ -106,13 +147,23 @@ def getTaskList(req):
                 })
         for k, v in taskNum.items():
             item[k] = v
+        item['fileStats'] = statsByTask.get(item['id'], {})
+        if item['status'] > 1:
+            start = item.get('runTime') or item.get('createTime')
+            if start is not None:
+                if item.get('endTime') is None and item.get('duration') is not None:
+                    item['endTime'] = start + item['duration']
+                elif item.get('duration') is None and item.get('endTime') is not None:
+                    item['duration'] = max(0, item['endTime'] - start)
     if needUpdateList:
         updateThread = threading.Thread(target=jobMapper.updateJobTaskNumMany, args=(needUpdateList,))
         updateThread.start()
-    data_list = jobTaskList.pop('list')
-    jobTaskList['taskList'] = data_list
-    jobTaskList['dataList'] = data_list
-    return jobTaskList
+    if isinstance(jobTaskList, dict):
+        jobTaskList.pop('list', None)
+        jobTaskList['taskList'] = data_list
+        jobTaskList['dataList'] = data_list
+        return jobTaskList
+    return {'taskList': data_list, 'dataList': data_list}
 
 
 def getCuTaskNum(taskId):

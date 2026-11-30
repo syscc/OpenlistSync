@@ -1,5 +1,7 @@
 tornado==6.5
+# Aliyun's transfer adapter uses urllib3 connection internals; update and test the pair together.
 requests==2.32.3
+urllib3>=2.6.3,<2.9
 PySocks==1.7.1
 charset-normalizer>=3,<4
 APScheduler==3.11.0

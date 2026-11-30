@@ -8,6 +8,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
 import { CircleHelp } from "@lucide/vue";
+import { averageSyncSpeed } from "@/utils/syncSpeed";
 
 const props = defineProps({
   jobId: {
@@ -74,8 +75,7 @@ const calcSpeedAndSize = (nextCurrent) => {
       speed = (doneSize - current.value.doneSize) / (nextCurrent.duration - current.value.duration);
     }
   }
-  const syncDuration = nextCurrent.duration - nextCurrent.firstSync + nextCurrent.createTime;
-  const speedAvg = syncDuration > 0 ? doneSize / syncDuration : 0;
+  const speedAvg = averageSyncSpeed(nextCurrent, doneSize);
   const remainTime = speedAvg > 0 ? parseInt(remainSize / speedAvg) : 0;
   const allSize = doneSize + remainSize;
   return {

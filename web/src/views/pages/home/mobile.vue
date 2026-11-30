@@ -10,6 +10,8 @@ import { isFileSizeBoundaryValid, isFileSizeRangeValid } from "@/utils/fileSizeF
 import fileSizeFilter from "./components/fileSizeFilter.vue";
 import menuRefresh from "./components/menuRefresh.vue";
 import pathSelect from "./components/pathSelect.vue";
+import { engineLabel } from "@/utils/storageMount";
+import jobLastRun from "./components/jobLastRun.vue";
 
 const router = useRouter();
 const { t } = useI18n();
@@ -113,6 +115,8 @@ const methodText = (value) => {
   if (value === 1) return t("home.fullSync");
   return t("home.moveMode");
 };
+
+const sourceModeText = (value) => (value === 1 ? t("home.sourceModeIncremental") : t("home.sourceModeFull"));
 
 const cronText = (value) => {
   if (value === 0) return t("home.intervalCall");
@@ -260,6 +264,7 @@ const addShow = async () => {
     useCacheS: 0,
     scanIntervalS: 0,
     method: 0,
+    sourceMode: 0,
     interval: 1440,
     isCron: 0,
     exclude: [],
@@ -275,16 +280,13 @@ const addShow = async () => {
 };
 
 const editJobShow = async (row) => {
-  if (row.enable && row.isCron !== 2) {
-    ElMessage.error(t("home.editDisabledTip"));
-    return;
-  }
   await ensureOpenlistList();
   editData.value = JSON.parse(JSON.stringify(row));
   editData.value.dstPath = splitPaths(editData.value.dstPath);
   editData.value.exclude = splitPaths(editData.value.exclude);
   editData.value.minFileSize = editData.value.minFileSize ?? null;
   editData.value.maxFileSize = editData.value.maxFileSize ?? null;
+  editData.value.sourceMode = editData.value.sourceMode ?? 0;
   excludeTmp.value = "";
   editShow.value = true;
 };
@@ -390,7 +392,7 @@ const toIgnore = () => window.open("https://dr34m.cn/2024/09/newpost-60/", "_bla
       <article v-for="item in jobData.dataList" :key="item.id" class="job-card">
         <div class="job-card-header">
           <div class="job-identity">
-            <h2>{{ item.remark || `${$t("home.jobName")} #${item.id}` }}</h2>
+            <h2>{{ item.remark || $t('home.jobName') }} #{{ item.id }}</h2>
             <span>{{ parseTime(item.createTime) }}</span>
           </div>
           <div :class="`job-status ${item.enable ? 'is-enabled' : 'is-disabled'}`">
@@ -404,12 +406,20 @@ const toIgnore = () => window.open("https://dr34m.cn/2024/09/newpost-60/", "_bla
             <strong>{{ methodText(item.method) }}</strong>
           </div>
           <div>
+            <span>{{ $t("home.sourceMode") }}</span>
+            <strong>{{ sourceModeText(item.sourceMode) }}</strong>
+          </div>
+          <div>
             <span>{{ $t("home.callType") }}</span>
             <strong>{{ cronText(item.isCron) }}</strong>
           </div>
           <div class="size-filter-meta">
             <span>{{ $t("home.fileSizeFilter") }}</span>
             <strong>{{ sizeFilterText(item) }}</strong>
+          </div>
+          <div class="last-run-meta">
+            <span>{{ $t("home.lastRun") }}</span>
+            <jobLastRun :task="item.lastTask" />
           </div>
         </div>
 
@@ -471,8 +481,8 @@ const toIgnore = () => window.open("https://dr34m.cn/2024/09/newpost-60/", "_bla
             <el-switch v-model="editData.enable" :active-value="1" :inactive-value="0" :disabled="editData.isCron == 2" />
           </el-form-item>
           <el-form-item :label="$t('home.engine')" prop="openlistId">
-            <el-select v-model="editData.openlistId" :placeholder="$t('home.requiredEngine')" :no-data-text="$t('home.noEngine')">
-              <el-option v-for="item in openlistList" :key="item.id" :label="`${item.url}${item.remark ? ` [${item.remark}]` : ''}`" :value="item.id" />
+            <el-select v-model="editData.openlistId" @change="editData.srcPath = ''; editData.dstPath = []" :placeholder="$t('home.requiredEngine')" :no-data-text="$t('home.noEngine')">
+              <el-option v-for="item in openlistList" :key="item.id" :label="engineLabel(item, t)" :value="item.id" />
             </el-select>
           </el-form-item>
           <el-form-item :label="$t('home.jobRemark')" prop="remark">
@@ -485,6 +495,13 @@ const toIgnore = () => window.open("https://dr34m.cn/2024/09/newpost-60/", "_bla
               <el-option :label="$t('home.moveMode')" :value="2" />
             </el-select>
             <div v-if="editData.method == 2" class="field-warning">{{ $t("home.moveWarning") }}</div>
+          </el-form-item>
+          <el-form-item :label="$t('home.sourceMode')" prop="sourceMode">
+            <el-select v-model="editData.sourceMode">
+              <el-option :label="$t('home.sourceModeFull')" :value="0" />
+              <el-option :label="$t('home.sourceModeIncremental')" :value="1" />
+            </el-select>
+            <div class="field-placeholder">{{ $t("home.sourceModeIncrementalTip") }}</div>
           </el-form-item>
         </section>
 
@@ -761,6 +778,14 @@ const toIgnore = () => window.open("https://dr34m.cn/2024/09/newpost-60/", "_bla
 
         strong {
           white-space: normal;
+        }
+      }
+
+      .last-run-meta {
+        grid-column: 1 / -1;
+
+        > span {
+          margin-bottom: 4px;
         }
       }
     }

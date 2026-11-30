@@ -1,16 +1,16 @@
-import time
-
 import requests
 
 from common.LNG import G
+from common.intervalGate import IntervalGate
+
+
+LIST_PAGE_SIZE = 200
 
 
 def checkExs(path, rts, spec):
-    rtsNew = rts.copy()
-    for rtsItem in rts.keys():
-        if spec.match_file(path + '/' + rtsItem):
-            del rtsNew[rtsItem]
-    return rtsNew
+    prefix = path.strip('/')
+    return {name: value for name, value in rts.items()
+            if not spec.match_file((prefix + '/' if prefix else '') + name)}
 
 
 class OpenListClient:
@@ -19,7 +19,7 @@ class OpenListClient:
         self.user = None
         self.openlistId = openlistId
         self.token = token
-        self.waits = {}
+        self.waitGate = IntervalGate()
         self.getUser()
 
     def req(self, method, url, data=None, params=None):
@@ -49,6 +49,9 @@ class OpenListClient:
         if res['code'] != 200:
             if res['code'] == 401:
                 raise Exception(G('openlist_un_auth'))
+            if url in ('/api/fs/list', '/api/fs/get') and (res['code'] == 404 or
+                    str(res.get('message') or '').lower().split(': ')[-1] in ('object not found', 'file not found', 'no such file or directory')):
+                raise FileNotFoundError('404 storage entry not found')
             raise Exception(G('openlist_fail_code_reason').format(res['code'], res['message']))
         return res['data']
 
@@ -65,50 +68,95 @@ class OpenListClient:
         self.openlistId = openlistId
 
     def checkWait(self, path, scanInterval=0):
-        if scanInterval != 0:
-            pathFirst = path.split('/', maxsplit=2)[1]
-            if pathFirst in self.waits:
-                timeC = time.time() - self.waits[pathFirst]
-                if timeC < scanInterval:
-                    self.waits[pathFirst] = time.time() + timeC
-                    time.sleep(scanInterval - timeC)
-                    return
-            self.waits[pathFirst] = time.time()
+        if scanInterval:
+            self.waitGate.wait(path.strip('/').partition('/')[0], scanInterval)
+
+    def _directoryEntries(self, path, useCache=0, scanInterval=0):
+        page = 1
+        received = 0
+        expected = None
+        seen = set()
+        while True:
+            self.checkWait(path, scanInterval)
+            response = self.post('/api/fs/list', data={
+                'path': path,
+                'page': page,
+                'per_page': LIST_PAGE_SIZE,
+                'refresh': page == 1 and useCache != 1,
+            })
+            if not isinstance(response, dict) or 'content' not in response:
+                raise Exception(f"Incomplete directory listing for {path}: invalid page {page}")
+            entries = response['content']
+            total = response.get('total')
+            if entries is None and total == 0:
+                entries = []
+            if not isinstance(entries, list):
+                raise Exception(f"Incomplete directory listing for {path}: invalid page {page}")
+            if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+                raise Exception(f"Incomplete directory listing for {path}: invalid total on page {page}")
+            if page == 1:
+                expected = total
+            elif total != expected:
+                raise Exception(f"Incomplete directory listing for {path}: total changed on page {page}")
+            received += len(entries)
+            if expected is not None and received > expected:
+                raise Exception(f"Incomplete directory listing for {path}: entries exceed total")
+            if not entries and expected is not None and received < expected:
+                raise Exception(f"Incomplete directory listing for {path}: empty page before total")
+            for item in entries:
+                if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not item['name']:
+                    raise Exception(f"Incomplete directory listing for {path}: invalid entry on page {page}")
+                if item['name'] in ('.', '..') or any(c in item['name'] for c in ('/', '\\', '\x00')):
+                    raise ValueError(f'Incomplete directory listing for {path}: invalid entry on page {page}')
+                if item['name'] in seen:
+                    raise Exception(f"Incomplete directory listing for {path}: duplicate name {item['name']}")
+                if (type(item.get('is_dir')) is not bool or not item['is_dir'] and
+                        (type(item.get('size')) is not int or item['size'] < 0)):
+                    raise Exception(f"Incomplete directory listing for {path}: invalid entry {item['name']}")
+                seen.add(item['name'])
+            yield from entries
+            if (expected is not None and received == expected) or not entries:
+                return
+            page += 1
+
+    def fileListDetailApi(self, path, useCache=0, scanInterval=0, spec=None, rootPath=None):
+        details = {}
+        for item in self._directoryEntries(path, useCache, scanInterval):
+            name = f"{item['name']}/" if item['is_dir'] else item['name']
+            details[name] = {
+                'is_dir': bool(item['is_dir']),
+                'size': None if item['is_dir'] else item.get('size'),
+                'hash_info': item.get('hash_info'),
+                'hash': item.get('hash'),
+                'sha1': item.get('sha1'),
+                'md5': item.get('md5'),
+                'sha256': item.get('sha256'),
+                'modified': item.get('modified'),
+                'updated_at': item.get('updated_at'),
+            }
+        if spec and details:
+            root = (rootPath or path).rstrip('/')
+            directory = path.rstrip('/')
+            if directory != root and not directory.startswith(root + '/'):
+                raise ValueError('listing is outside the filter root')
+            details = checkExs(directory[len(root):], details, spec)
+        return details
 
     def fileListApi(self, path, useCache=0, scanInterval=0, spec=None, rootPath=None):
-        self.checkWait(path, scanInterval)
-        res = self.post('/api/fs/list', data={
-            'path': path,
-            'refresh': useCache != 1
-        })['content']
-        if res is not None:
-            rts = {
-                f"{item['name']}/" if item['is_dir'] else item['name']: {} if item['is_dir']
-                else item['size'] for item in res
-            }
-        else:
-            rts = {}
-        if spec and rts:
-            if rootPath is None:
-                rootPath = path
-            rts = checkExs(path[len(rootPath):], rts, spec)
-        return rts
+        details = self.fileListDetailApi(path, useCache, scanInterval, spec, rootPath)
+        return {name: {} if detail['is_dir'] else detail['size'] for name, detail in details.items()}
 
     def filePathList(self, path):
-        res = self.post('/api/fs/list', data={
-            'path': path,
-            'refresh': True
-        })['content']
-        if res is not None:
-            return [{'path': item['name']} for item in res if item['is_dir']]
-        else:
-            return []
+        return [{'path': item['name']} for item in self._directoryEntries(path) if item['is_dir']]
 
-    def pathExists(self, path, isDir=None):
-        info = self.post('/api/fs/get', data={
+    def fileInfo(self, path):
+        return self.post('/api/fs/get', data={
             'path': path,
             'refresh': True
         })
+
+    def pathExists(self, path, isDir=None):
+        info = self.fileInfo(path)
         if isDir is None:
             return True
         return bool(info.get('is_dir')) == bool(isDir)
@@ -121,6 +169,12 @@ class OpenListClient:
 
     def deleteFile(self, path, names, scanInterval=0):
         self.checkWait(path, scanInterval)
+        for name in names:
+            if not isinstance(name, str) or not name or name in ('.', '..') or any(c in name for c in '/\\\0'):
+                raise ValueError('invalid file name')
+            info = self.fileInfo(path.rstrip('/') + '/' + name)
+            if not isinstance(info, dict) or info.get('is_dir') is not False:
+                raise IsADirectoryError('expected a file; refusing recursive OpenList removal')
         self.post('/api/fs/remove', data={
             'names': names,
             'dir': path

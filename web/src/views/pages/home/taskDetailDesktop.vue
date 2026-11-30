@@ -1,12 +1,15 @@
 <script setup>
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { jobGetTaskItem } from "@/api/job";
+import { jobGetTaskItem, jobRetryFiles } from "@/api/job";
+import { taskDetailQuery } from "@/utils/taskDetailQuery";
+import { useRetryRefresh } from '@/utils/useRetryRefresh';
 import { taskItemStatusKeys } from "@/utils/taskItemStatus";
 import menuRefresh from "./components/menuRefresh.vue";
 import taskDetailTable from "./components/taskDetailTable.vue";
 import { ArrowLeft } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
+import { ElMessage } from "element-plus";
 
 const route = useRoute();
 const router = useRouter();
@@ -22,25 +25,37 @@ const params = ref({
   pageNum: 1,
   status: null,
   type: null,
+  rapidUpload: 0,
 });
 const loading = ref(false);
+const loadFailed = ref(false);
+const retryLoading = ref(false);
+const retryAllLoading = ref(false);
 
+let generation = 0;
+const followRetry = useRetryRefresh(() => getTaskItemList());
+const queued = res => { ElMessage.success(res.msg || t('taskDetail.retryQueued')); followRetry([], true); };
+const filterChange = () => { params.value.pageNum = 1; getTaskItemList(); };
 const getTaskItemList = () => {
   if (params.value.taskId == null) return;
   loading.value = true;
-  const query = { ...params.value };
-  if (query.status === null || query.status === "") delete query.status;
-  if (query.type === null || query.type === "") delete query.type;
-  jobGetTaskItem(query)
+  loadFailed.value = false;
+  const request = ++generation;
+  jobGetTaskItem(taskDetailQuery(params.value))
     .then((res) => {
+      if (request !== generation) return;
       res.data.dataList.forEach((item) => {
         item.progress = parseInt(item.progress || 0);
         item.progress = item.progress < 100 ? item.progress : 100;
       });
       taskItemData.value = res.data;
+      followRetry(res.data.dataList);
+    })
+    .catch(() => {
+      if (request === generation) loadFailed.value = true;
     })
     .finally(() => {
-      loading.value = false;
+      if (request === generation) loading.value = false;
     });
 };
 
@@ -53,6 +68,24 @@ const pageChange = (val) => {
   params.value.pageNum = val.pageNum;
   getTaskItemList();
 };
+
+const retryAll = () => {
+  if (retryAllLoading.value || params.value.taskId == null) return;
+  retryAllLoading.value = true;
+  jobRetryFiles(params.value.taskId)
+    .then(queued)
+    .finally(() => { retryAllLoading.value = false; });
+};
+
+const retryItem = (itemId) => {
+  if (retryLoading.value || params.value.taskId == null) return;
+  retryLoading.value = true;
+  jobRetryFiles(params.value.taskId, itemId)
+    .then(queued)
+    .finally(() => {
+      retryLoading.value = false;
+    });
+};
 </script>
 
 <template>
@@ -60,19 +93,22 @@ const pageChange = (val) => {
     <div class="top-box">
       <div class="top-left">
         <el-button plain :icon="ArrowLeft" @click="goback" size="small">{{ $t("common.back") }}</el-button>
-        <el-select v-model="params.status" :placeholder="$t('taskDetail.filterStatus')" @change="getTaskItemList" clearable class="filter-select">
+        <el-select v-model="params.status" :placeholder="$t('taskDetail.filterStatus')" @change="filterChange" clearable class="filter-select">
           <el-option :label="$t(item)" :value="index" v-for="(item, index) in taskItemStatusKeys" :key="item" />
         </el-select>
-        <el-select v-model="params.type" :placeholder="$t('taskDetail.filterType')" @change="getTaskItemList" clearable class="type-select">
+        <el-select v-model="params.type" :placeholder="$t('taskDetail.filterType')" @change="filterChange" clearable class="type-select">
           <el-option :label="$t('taskDetail.copyCreate')" :value="0" />
           <el-option :label="$t('taskDetail.delete')" :value="1" />
           <el-option :label="$t('taskDetail.move')" :value="2" />
         </el-select>
+        <el-checkbox v-model="params.rapidUpload" :true-value="1" :false-value="0" @change="filterChange">{{ t('taskDetail.rapidOnly') }}</el-checkbox>
+        <el-button type="primary" plain size="small" :loading="retryAllLoading" @click="retryAll">{{ t('taskDetail.retryAll') }}</el-button>
       </div>
       <div class="top-box-title">{{ t("taskDetail.title") }}</div>
       <menuRefresh :freshInterval="9973" :autoRefresh="false" :loading="loading" :needShow="1" @getData="getTaskItemList" />
     </div>
-    <taskDetailTable class="table-page-box" :loading="loading" :taskItemData="taskItemData" @pageChange="pageChange" />
+    <p v-if="loadFailed" role="alert">{{ t('error') }}</p>
+    <taskDetailTable v-show="!loadFailed" class="table-page-box" :loading="loading || retryLoading || retryAllLoading" :taskItemData="taskItemData" :current-page="params.pageNum" @pageChange="pageChange" @retry="retryItem" />
   </div>
 </template>
 
@@ -88,6 +124,7 @@ const pageChange = (val) => {
   .top-left {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
   }
 

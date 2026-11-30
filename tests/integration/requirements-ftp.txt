@@ -1,0 +1,7 @@
+# Only for the loopback FTP/FTPS integration test, not for the application.
+# pyftpdlib ships a pure-Python sdist; use wheels for the native TLS dependencies.
+--only-binary cryptography
+--only-binary cffi
+pyftpdlib==2.2.0
+pyOpenSSL==26.4.0
+trustme==1.2.1

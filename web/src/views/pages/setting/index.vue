@@ -9,6 +9,7 @@ import { useRoute, useRouter } from "vue-router";
 import GlobalExcludeSettings from "@/views/pages/globalExclude/index.vue";
 import NotificationSettings from "@/views/pages/notify/index.vue";
 import ProxyServerSettings from "@/views/pages/setting/ProxyServerSettings.vue";
+import RuntimeSettings from "@/views/pages/setting/RuntimeSettings.vue";
 import {
   BellRing,
   Bug,
@@ -28,10 +29,11 @@ const appStore = useAppStore();
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const settingsTabs = new Set(["account", "proxyServer", "globalExclude", "notifications", "about"]);
+const settingsTabs = new Set(["account", "runtime", "proxyServer", "globalExclude", "notifications", "about"]);
 const normalizeSettingsTab = (tab) => (tab === "tmdbProxy" ? "proxyServer" : tab);
 const settingNavItems = computed(() => [
   { name: "account", label: t("setting.accountSecurity"), icon: markRaw(CircleUserRound) },
+  { name: "runtime", label: t("setting.runtimeTitle"), icon: markRaw(Network) },
   { name: "proxyServer", label: t("setting.proxyServer"), icon: markRaw(Network) },
   { name: "globalExclude", label: t("setting.globalExclude"), icon: markRaw(ShieldBan) },
   { name: "notifications", label: t("setting.notifications"), icon: markRaw(BellRing) },
@@ -196,6 +198,7 @@ const resetPasswd = () => {
           </article>
         </section>
 
+        <RuntimeSettings v-else-if="activeTab === 'runtime'" />
         <ProxyServerSettings v-else-if="activeTab === 'proxyServer'" />
         <GlobalExcludeSettings v-else-if="activeTab === 'globalExclude'" />
         <NotificationSettings v-else-if="activeTab === 'notifications'" />

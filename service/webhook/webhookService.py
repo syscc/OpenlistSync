@@ -127,7 +127,7 @@ def handleWebhook(req):
                         pass
                 else:
                     from mapper import openlistMapper
-                    openlists = openlistMapper.getOpenlistList()
+                    openlists = openlistMapper.getExternalOpenlistList()
                     if not openlists:
                         try:
                             notify_list = notifyService.getNotifyList(True)

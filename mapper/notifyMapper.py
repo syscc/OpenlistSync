@@ -16,7 +16,8 @@ def addNotify(notify):
     :param notify:
     :return:
     """
-    sqlBase.execute_insert("insert into notify(enable, method, params) values (:enable, :method, :params)", notify)
+    sqlBase.execute_insert("insert into notify(enable, method, params, onlyFailed, remark) "
+                           "values (:enable, :method, :params, :onlyFailed, :remark)", notify)
 
 
 def editNotify(notify):
@@ -25,7 +26,9 @@ def editNotify(notify):
     :param notify:
     :return:
     """
-    sqlBase.execute_update("update notify set enable=:enable, method=:method, params=:params where id = :id", notify)
+    fields = ['enable', 'method', 'params'] + [k for k in ('onlyFailed', 'remark') if k in notify]
+    assignments = ', '.join(f'{key}=:{key}' for key in fields)
+    sqlBase.execute_update(f"update notify set {assignments} where id=:id", notify)
 
 
 def updateNotifyStatus(notifyId, enable):

@@ -4,11 +4,13 @@ import { useRouter } from "vue-router";
 import { openlistGet, jobDelete, jobGetJob, jobPost, jobPut } from "@/api/job";
 import fileSizeFilter from "./components/fileSizeFilter.vue";
 import pathSelect from "./components/pathSelect.vue";
+import { engineLabel } from "@/utils/storageMount";
 import menuRefresh from "./components/menuRefresh.vue";
+import jobLastRun from "./components/jobLastRun.vue";
 import { parseSize, parseTime } from "@/utils/utils";
 import { isFileSizeBoundaryValid, isFileSizeRangeValid } from "@/utils/fileSizeFilter";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { CirclePlay, Eye, Pencil, Plus, Power, PowerOff, Trash2 } from "@lucide/vue";
+import { ArrowDown, ArrowUp, CirclePlay, Eye, Pencil, Plus, Power, PowerOff, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
 
@@ -52,6 +54,7 @@ const disableCu = ref({
 });
 const jobRule = ref();
 const pathSelectRef = ref();
+const expandedJobIds = ref([]);
 
 const validateFileSizeRange = (_rule, _value, callback) => {
   const minFileSize = editData.value?.minFileSize ?? null;
@@ -121,6 +124,8 @@ const methodText = (val) => {
   return t("home.moveMode");
 };
 
+const sourceModeText = (val) => (val === 1 ? t("home.sourceModeIncremental") : t("home.sourceModeFull"));
+
 const cronText = (val) => {
   if (val === 0) return t("home.intervalCall");
   if (val === 1) return t("home.cronCall");
@@ -154,6 +159,21 @@ const getOpenlistList = () => {
     openlistList.value = res.data;
   });
 };
+
+const toggleAllJobs = async (enabled) => {
+  try {
+    await ElMessageBox.confirm(t(enabled ? 'home.enableAllConfirm' : 'home.disableAllConfirm'), t('common.tips'), { type: 'warning' });
+  } catch { return; }
+  btnLoading.value = true;
+  try {
+    const { data, msg } = await jobPut({ pause: !enabled });
+    if (data.failed.length) ElMessage.warning(t('home.bulkFailed', { ids: data.failed.join(', ') }));
+    else ElMessage.success(msg);
+  } finally { btnLoading.value = false; getJobList(); }
+};
+
+const toggleAllExpanded = expanded => { expandedJobIds.value = expanded ? jobData.value.dataList.map(row => row.id) : []; };
+const handleExpandChange = (_row, rows) => { expandedJobIds.value = rows.map(row => row.id); };
 
 const runAllJob = () => {
   ElMessageBox.confirm(t("home.runAllConfirm"), t("common.tips"), {
@@ -223,10 +243,6 @@ const disableJobShow = (row, isDel) => {
 };
 
 const editJobShow = (row) => {
-  if (row.enable && row.isCron !== 2) {
-    ElMessage.error(t("home.editDisabledTip"));
-    return;
-  }
   if (openlistList.value.length === 0) {
     getOpenlistList();
   }
@@ -236,6 +252,7 @@ const editJobShow = (row) => {
   editData.value.exclude = editData.value.exclude ? editData.value.exclude.split(":") : [];
   editData.value.minFileSize = editData.value.minFileSize ?? null;
   editData.value.maxFileSize = editData.value.maxFileSize ?? null;
+  editData.value.sourceMode = editData.value.sourceMode ?? 0;
   editShow.value = true;
 };
 
@@ -254,6 +271,7 @@ const addShow = () => {
     useCacheS: 0,
     scanIntervalS: 0,
     method: 0,
+    sourceMode: 0,
     interval: 1440,
     isCron: 0,
     exclude: [],
@@ -393,6 +411,22 @@ const handleCurrentChange = (val) => {
       <div class="top-box-left">
         <el-button type="primary" :icon="Plus" @click="addShow">{{ $t("home.newJob") }}</el-button>
         <el-button
+          v-if="jobData.dataList.length > 0"
+          :icon="PowerOff"
+          :loading="btnLoading"
+          plain
+          @click="toggleAllJobs(false)"
+        >{{ $t("home.disableAll") }}</el-button>
+        <el-button
+          v-if="jobData.dataList.length > 0"
+          :icon="Power"
+          :loading="btnLoading"
+          plain
+          @click="toggleAllJobs(true)"
+        >{{ $t("home.enableAll") }}</el-button>
+        <el-button v-if="jobData.dataList.length > 0" :icon="ArrowUp" @click="toggleAllExpanded(false)">{{ $t("home.collapseAll") }}</el-button>
+        <el-button v-if="jobData.dataList.length > 0" :icon="ArrowDown" @click="toggleAllExpanded(true)">{{ $t("home.expandAll") }}</el-button>
+        <el-button
           @click="runAllJob"
           v-if="jobData.dataList.length > 1"
           :icon="CirclePlay"
@@ -406,13 +440,21 @@ const handleCurrentChange = (val) => {
       <menuRefresh :autoRefresh="true" :freshInterval="5273" :loading="loading" @getData="getJobList" />
     </div>
 
-    <el-table class="job-table" :data="jobData.dataList" height="calc(100% - 117px)" v-loading="loading">
+    <el-table row-key="id" :expand-row-keys="expandedJobIds" class="job-table" :data="jobData.dataList" height="calc(100% - 117px)" v-loading="loading" @expand-change="handleExpandChange">
       <el-table-column type="expand">
         <template #default="props">
           <div class="form-box">
             <div class="form-box-item">
+              <div class="form-box-item-label">{{ $t("home.jobId") }}</div>
+              <div class="form-box-item-value">{{ props.row.id }}</div>
+            </div>
+            <div class="form-box-item">
               <div class="form-box-item-label">{{ $t("home.methodView") }}</div>
               <div class="form-box-item-value">{{ methodText(props.row.method) }}</div>
+            </div>
+            <div class="form-box-item">
+              <div class="form-box-item-label">{{ $t("home.sourceMode") }}</div>
+              <div class="form-box-item-value">{{ sourceModeText(props.row.sourceMode) }}</div>
             </div>
             <div class="form-box-item">
               <div class="form-box-item-label">{{ $t("home.targetScan") }}</div>
@@ -460,6 +502,10 @@ const handleCurrentChange = (val) => {
             <div class="form-box-item">
               <div class="form-box-item-label">{{ $t("common.createdAt") }}</div>
               <div class="form-box-item-value">{{ parseTime(props.row.createTime) }}</div>
+            </div>
+            <div class="form-box-item">
+              <div class="form-box-item-label">{{ $t("home.lastRun") }}</div>
+              <div class="form-box-item-value"><jobLastRun :task="props.row.lastTask" /></div>
             </div>
             <div class="form-box-item">
               <div class="form-box-item-label">{{ $t("home.more") }}</div>
@@ -552,10 +598,9 @@ const handleCurrentChange = (val) => {
             </div>
           </el-form-item>
           <el-form-item prop="openlistId" :label="$t('home.engine')">
-            <el-select v-model="editData.openlistId" :placeholder="$t('home.requiredEngine')" class="label-width" :no-data-text="$t('home.noEngine')">
-              <el-option v-for="item in openlistList" :key="item.id" :label="item.url" :value="item.id">
-                <span class="option-left">{{ item.url }}{{ item.remark != null ? `[${item.remark}]` : "" }}</span>
-                <span class="option-right">{{ item.userName }}</span>
+            <el-select v-model="editData.openlistId" @change="editData.srcPath = ''; editData.dstPath = []" :placeholder="$t('home.requiredEngine')" class="label-width" :no-data-text="$t('home.noEngine')">
+              <el-option v-for="item in openlistList" :key="item.id" :label="engineLabel(item, t)" :value="item.id">
+                <span class="option-left">{{ engineLabel(item, t) }}</span>
               </el-option>
             </el-select>
           </el-form-item>
@@ -600,6 +645,18 @@ const handleCurrentChange = (val) => {
               <el-option :label="$t('home.moveMode')" :value="2">
                 <span class="option-left">{{ $t("home.moveMode") }}</span>
                 <span class="option-right">{{ $t("home.moveModeTip") }}</span>
+              </el-option>
+            </el-select>
+          </el-form-item>
+          <el-form-item prop="sourceMode" :label="$t('home.sourceMode')">
+            <el-select v-model="editData.sourceMode" class="label-width">
+              <el-option :label="$t('home.sourceModeFull')" :value="0">
+                <span class="option-left">{{ $t("home.sourceModeFull") }}</span>
+                <span class="option-right">{{ $t("home.sourceModeFullTip") }}</span>
+              </el-option>
+              <el-option :label="$t('home.sourceModeIncremental')" :value="1">
+                <span class="option-left">{{ $t("home.sourceModeIncremental") }}</span>
+                <span class="option-right">{{ $t("home.sourceModeIncrementalTip") }}</span>
               </el-option>
             </el-select>
           </el-form-item>

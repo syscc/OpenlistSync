@@ -76,6 +76,8 @@ user:
   newPasswd2Rule: 请再次输入新密码
   newPasswd2Error: 两次密码不一致
   success: 修改成功
+  rename: 修改用户名
+  renameSuccess: 用户名已更新
 header:
   setPwd: 修改密码
   logout: 登出
@@ -101,6 +103,14 @@ home:
   newJob: 新建作业
   runAll: 执行全部
   runAllConfirm: 确认执行所有未禁用的作业吗？
+  disableAll: 全部停用
+  enableAll: 全部启用
+  disableAllConfirm: 停用所有定时作业？仅手动作业不受影响。
+  enableAllConfirm: 启用所有定时作业？仅手动作业不受影响。
+  bulkFailed: '以下作业未能更改：{ids}'
+  collapseAll: 全部折叠
+  expandAll: 全部展开
+  jobId: 作业 ID
   jobName: 名称
   status: 状态
   sourcePath: 来源目录
@@ -116,6 +126,11 @@ home:
   editDisabledTip: 禁用作业后才能编辑
   method: 同步方法
   methodView: 同步方式
+  sourceMode: 源目录模式
+  sourceModeFull: 完整比对
+  sourceModeFullTip: 每次运行都扫描目标目录并比较源目录
+  sourceModeIncremental: 快照增量
+  sourceModeIncrementalTip: 首轮和定期完整比对，其余运行只扫描源目录并按快照增量同步；完整比对周期由 source_full_scan_days 配置
   onlyAdd: 仅新增
   onlyAddTip: 仅新增目标目录没有的文件
   fullSync: 全同步
@@ -175,6 +190,11 @@ home:
   cronGuide: 点击查看 cron 简易教程
   minute: 分钟
   second: 秒
+  lastRun: 上次运行
+  noLastRun: 暂无运行记录
+  executionTime: 执行时间
+  duration: 持续时间
+  successRate: 成功率
   intervalRequired: 选择间隔方式时，间隔必填
   cronRequired: 选择 cron 方式时，至少有一项不能为空
   requiredSource: 请选择来源目录
@@ -227,6 +247,9 @@ current:
   abortConfirm: 中止任务不影响已完成的同步项，进行中或等待中的同步项将被取消，确定吗？
   abortSent: 中止指令已发送，请等待中止完成
 taskDetail:
+  rapid: 秒传
+  rapidOnly: 仅看秒传
+  rapidSubset: 成功文件中秒传
   mobileItemCount: 共 {count} 个文件任务
   mobileNoItems: 暂无符合条件的文件任务
   title: 任务详情
@@ -243,7 +266,19 @@ taskDetail:
   create: 创建
   copy: 复制
   failedReason: 失败，原因
+  retryFile: 重试此文件
+  retryAll: 重试所有失败项
+  retryQueued: 失败项重试已加入作业队列
+  lastRetry: "重试任务 #{id}"
+  processedFiles: "已处理 {count} 个文件"
+  endTime: 结束时间
+  unrecorded: 未记录
+  filesCount: "{count} 个"
 engine:
+  copyConcurrency: 并行复制数
+  copyConcurrencyRule: 并行复制数必须为 1 到 100 的整数
+  builtin: 内置存储引擎
+  protected: 系统引擎，不能修改或删除
   loading: 加载中
   openlistMode: OpenList
   scrapingMode: 刮削配置
@@ -260,6 +295,93 @@ engine:
   addressRule: 请输入地址
   tokenRule: 请输入令牌，请到 OpenList 管理 - 设置 - 其他中复制，保存后不要重置令牌否则令牌失效
   deleteConfirm: 操作不可逆，将永久删除该引擎，请确认没有作业使用该引擎，否则会导致错误，仍要删除吗？
+mount:
+  manage: 管理存储目录
+  add: 添加存储目录
+  edit: 编辑存储目录
+  refresh: 刷新
+  loadError: 加载失败，请刷新重试。
+  empty: 此引擎还没有存储目录。添加后即可在作业中选择。
+  removeConfirm: '删除挂载「{name}」后，引用此目录的作业将无法运行。继续吗？'
+  files: 云端文件
+  rename: 重命名
+  operationFailed: 云端操作失败
+  otherFolder: 请选择其他云端挂载或文件夹。
+  name: 名称
+  driver: 存储类型
+  concurrency: 并行复制数
+  cacheDays: 目录扫描缓存（天）
+  cacheDaysHint: 0 表示不缓存；-1 表示永不过期。外部更改需重新扫描才能发现。
+  drivers:
+    local: 本地目录
+    smb: SMB
+    ftp: FTP
+    sftp: SFTP
+    aliyun: 阿里云盘
+    crypt: 加密目录
+  parent: 上级目录
+  root: 根目录
+  noFolders: 没有子目录
+  selectFolder: 选择当前目录
+  switchRoot: 从当前路径浏览
+  backToRoot: 返回存储根目录
+  createFolderError: 创建目录失败，请检查连接后重试。
+  testSftpFirst: 请先测试 SFTP 连接并确认主机指纹，再浏览目录。
+  cryptWarning: 请使用专用目录。已有明文不会自动加密。请单独备份密钥；密钥和数据库同时丢失时，密文将无法恢复。
+  longNames: 加密名称最长支持 4096 个 UTF-8 字节，超过 139 字节需要配套的名称记录。迁移时请将名称记录与密文一起复制，旧版无法还原这些长名称。未加密的目录名仍受底层存储限制。
+  cryptLocked: 保存后，名称、驱动、目标目录、密钥和目录名加密设置不可修改。
+  backingChanged: 底层挂载已变更，请刷新挂载列表后重新选择目录。
+  target: 底层挂载
+  noTargets: 请先添加非加密存储目录
+  targetPath: 目标文件夹
+  key: 加密密钥
+  keySaved: 密钥已保存
+  encryptNames: 加密目录名称
+  host: 主机
+  port: 端口
+  username: 用户名
+  auth: 认证方式
+  password: 密码
+  private_key: SSH 私钥
+  timeout: 连接超时（秒）
+  fingerprint: SSH 主机密钥指纹
+  pasteKey: 粘贴新私钥（显示文本）
+  hideKey: 隐藏私钥
+  passphrase: 私钥口令
+  kept: 留空保留已保存的凭据
+  passive: 被动模式
+  tls: 显式 TLS
+  share: 共享名
+  domain: 域
+  findHost: 查找 SMB 设备
+  findShare: 列出可用共享
+  noneFound: 未发现结果，可手动输入
+  test: 测试 SFTP 连接
+  tested: 连接测试成功
+  qr: 扫码授权
+  direct: 自有应用
+  startScan: 获取授权二维码
+  scanHint: 请用阿里云盘 App 扫码并确认授权。
+  authPage: 打开授权页面
+  authError: 授权失败或已过期，请重新获取二维码。
+  authorized: 已授权
+  notAuthorized: 尚未授权
+  drive: 网盘空间
+  resource: 资源库
+  default: 默认盘
+  backup: 备份盘
+  removeWay: 删除方式
+  trash: 移入回收站
+  permanent: 永久删除
+  rapidUpload: 启用哈希秒传
+  rapidUploadLargerThan: 大于此大小的文件才尝试秒传
+  invalidName: 名称不能为空、点或双点，不能包含路径分隔符、冒号或控制字符。
+  needRoot: 请输入或选择本地根目录。
+  needHost: 请输入主机及有效端口。
+  needShare: 请输入共享名或从列表选择。
+  needSftpAuth: 请提供 SSH 用户名及对应的密码或私钥。
+  needAuth: 请完成扫码授权或填入自有应用的完整凭据。
+  needCrypt: 请选择底层挂载并输入加密密钥。
 engineScraping:
   defaultEngine: 默认引擎
   defaultEnginePlaceholder: 选择默认打开的 OpenList 引擎
@@ -429,6 +551,45 @@ notify:
   titleName: 标题参数名
   needContent: 是否需要内容
   contentName: 内容参数名
+  onlyFailed: 仅失败时通知
+  remark: 备注
+  optional: 选填
+  requestDetails: 请求内容
+  revealRequest: 显示并编辑请求头和正文
+  requestHeaders: 请求头
+  requestBody: 请求体
+  headersPlaceholder: JSON 对象或每行一组“名称：值”（使用英文冒号）
+  bodyPlaceholder: JSON 对象、键值行或纯文本，取决于请求体类型
+  templateTip: 请求地址和请求体支持 $title 和 $content 占位符。
+  barkPush: 设备密钥或推送地址
+  barkFields:
+    group: 消息分组
+    sound: 提示音
+    icon: 图标地址
+    url: 点击跳转地址
+    level: 通知级别
+    isArchive: 归档消息
+  barkLevels:
+    passive: 静默
+    active: 普通
+    timeSensitive: 时效性
+    critical: 紧急
+  pushPlusToken: pushPlus Token
+  pushPlusFields:
+    topic: 群组编码
+    template: 消息模板
+    channel: 发送渠道
+    webhook: Webhook 编码
+    callbackUrl: 回调地址
+    to: 接收者
+  pushPlusChannels:
+    wechat: 微信
+    webhook: Webhook
+    cp: 企业微信应用
+    mail: 邮件
+    sms: 短信
+  pushDeerKey: PushKey
+  pushDeerUrl: 推送接口地址
   sendKey: SendKey
   webhook: WebHook
   notSendNull: 忽略无同步
@@ -454,18 +615,42 @@ notify:
     dingTalk: 钉钉群机器人
     weCom: 企业微信应用消息
     lark: Lark群机器人
+    advancedCustom: 高级自定义
+    bark: Bark
+    pushPlus: pushPlus
+    pushDeer: PushDeer
 refresh:
   auto: 自动刷新
   manual: 立即刷新
 theme:
   toggle: 切换明暗主题
 pathSelect:
+  newFolder: 新建子目录
   title: 选择目录
   selectFirst: 请先选择路径
 setting:
   title: 系统设置
   subtitle: 管理账户、网络、规则、通知与项目运行信息
   accountSecurity: 账户与安全
+  runtimeTitle: 运行参数与 API 密钥
+  taskSave: 作业记录保留天数
+  timeout: 请求超时（秒）
+  fullScanDays: 源目录完整扫描周期（天）
+  aliyunAuthServer: 阿里云授权服务器
+  anonymousStats: 匿名统计
+  anonymousStatsHint: 默认关闭。开启后，仅向 taoapi.dr34m.cn 发送成功传输的文件数和字节数，不含账号、文件名或路径。
+  runtimeSaved: 运行参数已保存
+  apiKeys: API 密钥
+  apiKeyWarning: 密钥只在创建或重置后显示一次。请立即复制并妥善保存；页面关闭后无法再次查看。
+  apiKeyScope:
+    general: 通用调用
+    execute: 执行作业
+  keyReset: 重置
+  keyOneTime: 密钥仅本次显示，请立即复制保存
+  keyCopy: 复制密钥
+  keyCopied: 密钥已复制
+  keyCopyFailed: 复制失败，请检查浏览器剪贴板权限
+  keyExample: 调用示例（将占位符替换为密钥）
   proxyServer: 代理服务器
   globalExclude: 全局排除
   notifications: 通知渠道
@@ -497,6 +682,28 @@ setting:
   version: OpenListSync 版本：__version_placeholder__
   github: 项目地址（GitHub）
   issues: 问题反馈（GitHub Issues）
+jobLinks:
+  title: 作业联动
+  add: 新增联动
+  source: 来源作业
+  targets: 目标作业
+  condition: 触发条件
+  success: 成功时
+  finished: 完成时
+  minutes: 延迟分钟数（0 为立即）
+  logs: 执行记录
+  clear: 清除记录
+  clearAll: 清除全部记录
+  dispatchedAt: 触发时间
+  target: 目标
+  result: 结果
+  empty: 暂无联动规则
+  emptyLog: 暂无执行记录
+  confirmTitle: 确认操作
+  confirmRemove: 确认删除此联动规则？
+  confirmClear: 确认清除记录？
+  done: 操作成功
+  refresh: 刷新
 taskStatus:
   waiting: 等待中
   syncing: 同步中

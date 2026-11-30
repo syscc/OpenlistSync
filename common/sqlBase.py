@@ -1,31 +1,24 @@
 import logging
 import sqlite3
-import time
+import threading
+from functools import wraps
 
 from common.LNG import G
 from common.config import getConfig
 
-RUN_FLAG = False
+DB_LOCK = threading.RLock()
 
 
 def connect_sql(func):
+    @wraps(func)
     def wrapper(*args, **kwargs):
-        global RUN_FLAG
-        while RUN_FLAG:
-            time.sleep(0.073)
-        RUN_FLAG = True
-        conn = None
-        try:
+        with DB_LOCK:
             cfg = getConfig()
             conn = sqlite3.connect(cfg['db']['dbname'])
-            result = func(conn, *args, **kwargs)
-        except Exception as e:
-            raise Exception(e)
-        finally:
-            RUN_FLAG = False
-            if conn:
+            try:
+                return func(conn, *args, **kwargs)
+            finally:
                 conn.close()
-        return result
 
     return wrapper
 

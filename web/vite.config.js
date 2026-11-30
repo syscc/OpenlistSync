@@ -13,7 +13,12 @@ const appVersion = readFileSync(new URL("../version.txt", import.meta.url), "utf
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [vue(), yaml(), vueDevTools()],
+  plugins: [
+    // Root-relative public assets must keep their URL, not an inlined copy in Vue modules.
+    vue({ template: { transformAssetUrls: { includeAbsolute: false } } }),
+    yaml(),
+    vueDevTools(),
+  ],
   define: {
     "import.meta.env.VITE_APP_VERSION": JSON.stringify(appVersion),
   },

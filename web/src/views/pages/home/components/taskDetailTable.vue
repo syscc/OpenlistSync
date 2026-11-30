@@ -2,9 +2,11 @@
 import { ref } from "vue";
 import { parseSize, parseTime } from "@/utils/utils";
 import taskItemStatus from "@/utils/taskItemStatus";
+import RetryOutcome from './RetryOutcome.vue';
 import { useMediaQuery } from "@vueuse/core";
 
 defineProps({
+  currentPage: Number,
   taskItemData: {
     type: Object,
     default: () => ({
@@ -17,7 +19,7 @@ defineProps({
     default: false,
   },
 });
-const emit = defineEmits(["pageChange"]);
+const emit = defineEmits(["pageChange", "retry"]);
 const isMobile = useMediaQuery("(max-width: 768px)");
 const params = ref({
   pageSize: 10,
@@ -25,6 +27,7 @@ const params = ref({
 });
 
 const handleSizeChange = (val) => {
+  params.value.pageNum = 1;
   params.value.pageSize = val;
   emit("pageChange", params.value);
 };
@@ -58,6 +61,7 @@ const handleCurrentChange = (val) => {
       <el-table-column prop="fileName" :label="$t('taskDetail.fileName')">
         <template #default="scope">
           {{ scope.row.fileName || scope.row.dstPath }}
+          <el-tag v-if="scope.row.rapidUpload === 1" type="success" size="small">{{ $t('taskDetail.rapid') }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="fileSize" :label="$t('taskDetail.fileSize')" width="120">
@@ -90,8 +94,16 @@ const handleCurrentChange = (val) => {
               </template>
             </el-popover>
           </div>
+          <RetryOutcome :item="scope.row" />
+          <el-button
+            v-if="scope.row.status == 7 && ![0, 1, 2].includes(scope.row.retryStatus) && !scope.row.isPath && [0, 1, 2].includes(scope.row.type)"
+            type="primary"
+            text
+            size="small"
+            @click="emit('retry', scope.row.id)"
+          >{{ $t("taskDetail.retryFile") }}</el-button>
           <el-progress
-            v-else
+            v-if="scope.row.status == 1"
             :stroke-width="20"
             :text-inside="true"
             style="width: 96px"
@@ -102,7 +114,7 @@ const handleCurrentChange = (val) => {
     </el-table>
     <div class="page-box">
       <el-pagination
-        v-model:current-page="params.pageNum"
+        :current-page="currentPage || params.pageNum"
         v-model:page-size="params.pageSize"
         :page-sizes="[10, 20, 50, 100]"
         :layout="isMobile ? 'prev, pager, next' : 'total, sizes, prev, pager, next, jumper'"

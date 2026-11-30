@@ -1,5 +1,5 @@
 <div align="center">
-  <a href=""><img width="200px" alt="logo" src="https://github.com/syscc/OpenlistSync/raw/main/web/public/logo.svg"/></a>
+  <a href=""><img width="200px" alt="logo" src="web/public/logo.svg"/></a>
   <p><em>OpenlistSync是一个适用于OpenList的自动化同步工具 Sync for OpenList</em></p>
   <div>
     <a href="https://github.com/syscc/OpenlistSync/blob/main/LICENSE">
@@ -28,7 +28,7 @@
 
 ---
 
-本程序修改自开源项目 [TaoSync](https://github.com/dr34m-cn/taosync) V0.4.0。
+OpenlistSync 最初基于 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0，当前源码已对齐上游 v0.5.2 中适用的功能。本项目独立发版；对齐范围、隔离测试结果及未实测的云端行为见[功能对照与验收](doc/taosync-v0.5.2-matrix.md)。
 
 在原有的项目基础上主要改动，新增通过 [MoviePilot](https://github.com/jxxghp/MoviePilot) 入库通知自动同步下载的影视文件到 [OpenList](https://github.com/OpenListTeam/OpenList)；并刷新，利用 [OpenList](https://github.com/OpenListTeam/OpenList) 的 `Strm` 驱动自动更新 Strm 文件自动入库。
 
@@ -101,10 +101,10 @@
 
 ## 须知
 > **重要**
-> 使用本工具前你必须了解并且会使用 [OpenList](https://doc.oplist.org/)；本工具没有集成 OpenList，你需要额外启动 OpenList
+> 可直接使用内置 OpenListSync 引擎同步本地目录，或按需启用网络存储，无需另外部署 OpenList。已有 [OpenList / AList](https://doc.oplist.org/) 仍可作为外部引擎；媒体刮削和 Webhook 自动建作业使用外部 OpenList。
 
 > **警告！不要在外网暴露本系统，否则后果自负！**
-> 本系统已经做了一定的安全方面的工作，但仍不能保证绝对安全。如确实需要，请务必使用强密码，并使用`SSL`
+> 建议仅在可信网络访问。确需远程访问时，请使用强密码和提供 TLS 的反向代理；程序不提供内置 HTTPS 监听。
 
 ## 用途举例
 
@@ -134,7 +134,7 @@
   * linux-ppc64le
   * android-arm64-v8a
   * android-armeabi-v7a
-* [Github Actions](https://docs.github.com/zh/actions)自动打包与发布构建好的可执行程序，过程公开透明，无投毒风险
+* [GitHub Actions](https://docs.github.com/zh/actions) 提供各平台的构建流程；新存储驱动的实际依赖与验证范围见[平台矩阵](doc/storage-platforms.md)。
 * Linux 独立程序提供 amd64、arm64、arm32 的 StaticX 构建；Android 客户端提供运行日志与网页双视图，并允许局域网访问后端
 * 支持Docker，下载即用
 * 前端使用 Vue 3、Vite、Element Plus 与 Pinia，支持亮色/暗色主题、简体中文/English 切换和独立移动端交互；后端响应与任务通知跟随所选语言
@@ -144,17 +144,30 @@
 * 核心同步功能可在仅连接 OpenList 的环境运行；媒体刮削、通知等外部集成功能仅在配置并使用时访问 TMDb 或对应通知服务
 * 完善的错误处理，稳定可靠，逻辑自洽；可能出错，但永不崩溃（我猜的）
 * 完善的日志，所有错误都会被记录
-* 引擎管理，可以自由增删改查`OpenList/AList`
+* 同时管理外部 OpenList/AList 和一个受保护的内置引擎。内置引擎按本机能力提供本地目录、SMB、FTP/FTPS、SFTP、阿里云盘及加密目录挂载。
+* 内置挂载可设置目录扫描缓存保留天数：默认 `30`，`0` 关闭并清除，`-1` 不过期。启用作业扫描缓存后可跨重启复用；在存储端直接改动的文件可能要等缓存到期或重新扫描才可见。周期完整比对、镜像和移动删除前仍核对实时状态。
+* 挂载编辑器可直接浏览指定的 SMB 共享、FTP 和 SFTP（先测试并确认指纹），在存储根和已配置路径间切换；可在远程目录、阿里云盘以及 crypt 的底层目录内新建并选中子目录。虚拟引擎根不可新建目录。
+* 阿里云盘秒传门槛支持 KB、MB、GB，默认 `10 MB`（按 1024 换算）。仅严格大于门槛的文件尝试秒传，设为 `0` 时包含所有非空文件。单独调整秒传策略、缓存天数或并发数不会清空源快照。
+* 内置阿里云盘实时扫描会在列举前后核对目录 ID。查询失败或发现同一路径不再指向原目录时，不返回旧清单，而是丢弃本次作业在该挂载的内存扫描快照。下次判断该路径是文件还是目录时，会重新读取父目录。扫描不会锁定云端目录，期间请尽量避免移动或改名。
 * 作业管理，可以新增/删除/启用/禁用/编辑/手动执行作业
 * 媒体名字刮削，可以复用已配置的 OpenList 引擎，统一配置默认引擎、TMDb API 服务器、命名模板与改名线程，按 MoviePilot 风格浏览目录、搜索/填写 TMDb ID、预览命名并后台执行媒体目录/文件命名整理；支持根目录最后重命名、强制刷新缓存、任务进度、终止任务、手动执行历史任务、保留重命名日志和任务结果通知
 * 系统设置支持配置通用代理服务器，自动识别 HTTP 或 SOCKS 协议；当前用于后端 TMDb API 请求，不影响 OpenList、同步任务和通知请求
 * 支持排除项规则，可以排除指定目录或文件不同步
 * 支持作业级文件大小过滤，可分别设置最小值和最大值；等于边界的文件仍参与同步
 * 仅新增、全同步、移动三种模式
+* 移动时复核全部目标和源文件；缺少可比较的内容哈希则保留源文件。目录只允许由支持非递归 `rmdirIfEmpty` 的存储清理。普通 OpenList 的删除接口可能递归，移动文件后保留源目录壳；不要在移动期间并发改写源文件。
+* 内置移动还要求源和所有目标挂载的底层位置可比较且确认互相独立。跨本地/SMB/SFTP/FTP 等不同驱动的相对物理位置通常无法互证，系统会拒绝移动并保留源；如需传输，请改用复制模式。内容相同不等于两个副本。
+* 源目录快照用于增量执行：首次和定期完整比对，其余运行不遍历无关目标子树；镜像写入前仍列举各目标涉及的父目录，按实际名称检查排除与冲突。每个文件在所有目标成功后保存检查点，失败、中止或配置变化不提交完整基线。
+* 作业执行前拒绝源/目标相同、互为父子以及多个目标重叠的路径；同一作业不会并发执行
+* 外部引擎共享复制额度，内置引擎按目标挂载限流（1～100，默认 5）。可批量启停定时作业，不影响仅手动作业。
+* 镜像遇到仅大小写不同的名称或文件/目录换型，不会先删除旧目标再复制。本地到本地、且目标文件系统支持不覆盖现有名称的重命名时，先暂存并校验，再替换；其他组合报告冲突并保留旧数据。若进程中断或回滚遇到新占用，旧副本可能保存在目标父目录 `.ols-mirror-txn-<32位标识>/previous`。这是保留给恢复的目录，不会被下一次作业自动清扫；先停止相关写入，核对内容后再手工恢复。
+* 内置传输中止后若仍未确认停止，会记为失败；在后台写入真正退出前，该引擎拒绝新的作业和写入，其他引擎不受影响。
 * 定时同步支持间隔、`cron`、手动调用
 * 同步进度、总体进度、同步速度、实时同步文件、预估时间等实时可视化查看
+* 任务详情可单独重试失败文件，任务历史展开后可批量重试；重试创建新任务，保留原记录，不发送任务通知或触发媒体刷新。
 * 存储可控，合理配置任务记录与日志保留天数，可以控制本程序所占用存储在可控范围内
-* 支持自定义请求、Server酱、钉钉群机器人、企业微信应用消息和 Lark 群机器人通知
+* 支持普通或高级自定义请求、Server酱、钉钉、企业微信、Lark、Bark、pushPlus 和 PushDeer 通知。接收方可设置备注和仅失败通知；高级请求支持自定义头、请求体以及 `$title`、`$content` 变量。
+* 作业联动可在完成或全部成功时立即或延迟执行后续作业；阻止循环，跳过运行中的目标。两种 API 密钥分别用于管理员操作和立即执行作业，默认均关闭。
 
 ## 媒体名字刮削
 
@@ -240,14 +253,18 @@ services:
 > **注意**
 > 如果没有显示这个日志，可以到同级目录的`data/log/sys_xxx.log`文件查看，通常在第一行
 
-进入系统后先到`引擎管理`菜单创建引擎，然后前往`作业管理`创建同步作业
+进入「引擎管理」：使用内置引擎时，先添加存储目录（例如命名为 `source` 和 `backup` 的两个本地目录），在「作业管理」选择 `/source/` 与 `/backup/`。使用外部引擎时，添加已有的 OpenList 地址和凭据。内置挂载不能暴露程序、运行数据和受保护的文件系统链接；请用专门的存储目录，不要选程序目录。源码安装详见[存储依赖与平台说明](doc/storage-platforms.md)。
+
+**加密备份与恢复：**先创建底层存储，再用 crypt 挂载指向其中的专用备份目录；同步到 crypt 时写入的是密文，不会自动加密已有明文。保存后密钥、底层目录及目录名加密模式不可随意更改。单独离线保管加密口令，并备份数据库和 `data/secret.key`。迁移时须完整复制所有密文、隐藏文件和长名称的 `tsb-n-…` 配套记录。恢复时用相同口令及目录名模式在新位置挂载密文，将 crypt 作为源复制到空的普通目录，先核对恢复内容。**缺失密钥无法解密，单独恢复数据库也不能替代 `secret.key`。**
+
+例如，`/vault/` 用普通挂载的 `/disk/archive/` 保存密文时，两者及密文目录中的子目录不能互为同步源和目标。无论是否加密目录名，作业都会在写入前拒绝这种配置。恢复可选用密文目录之外的空目录，例如 `/disk/restored/`；不要用同一共享经其他协议挂载后的路径作为恢复目标。
 
 ## 配置项
 
 <details>
 <summary>点击展开配置项</summary>
 
-配置优先级：`data/config.ini`>`环境变量`>`默认值`；前一个存在，则后边都将被**忽略**。修改配置需重启程序或Docker。
+配置优先级：`data/config.ini` > 环境变量 > 默认值，按项回退。管理员可在线保存任务保留天数、任务超时、完整比对周期、阿里云授权服务地址和匿名统计开关。其他启动配置需重启。
 
 `data/config.ini`文件示例（如该文件存在，则**优先级最高**）
 
@@ -269,6 +286,10 @@ log_save=7
 task_save=0
 # 任务执行超时时间，单位小时。一定要设置长一点，以免要备份的东西太多
 task_timeout=72
+# 源目录快照定期完整比对周期，单位天；0 表示关闭周期完整比对
+source_full_scan_days=15
+# 未指定引擎/挂载额度时的默认并发数，1～100
+max_copy=5
 ```
 
 上边的文件默认不存在，如需要，您可以手动在程序同级目录的`data`目录下创建`config.ini`，并填入上边的内容。注意，文件应使用`UTF-8`编码
@@ -283,7 +304,15 @@ task_timeout=72
 | log_save      | OPENLISTSYNC_LOG_SAVE | 系统日志保留天数，该天数之前的日志会自动清理，单位天，0表示不自动清理 | 7             |
 | task_save     | OPENLISTSYNC_TASK_SAVE | 任务记录保留天数，该天数之前的记录会自动清理，单位天，0表示不自动清理 | 0             |
 | task_timeout  | OPENLISTSYNC_TASK_TIMEOUT | 任务执行超时时间，单位小时。一定要设置长一点，以免要备份的东西太多 | 72            |
+| source_full_scan_days | OPENLISTSYNC_SOURCE_FULL_SCAN_DAYS | 源目录快照定期完整比对周期，单位天；0 表示关闭周期比对 | 15 |
+| max_copy | OPENLISTSYNC_MAX_COPY | 创建存储/引擎未指定并发值时的默认额度；已有额度在引擎管理中修改 | 5 |
+| anonymous_stats | OPENLISTSYNC_ANONYMOUS_STATS | 开启后仅向 `https://taoapi.dr34m.cn/v1/stats` 发送成功复制/移动的文件数和字节数。不含文件名、路径、账号或设备标识，不补报、不重试 | `false` |
+| aliyun_auth_server | OPENLISTSYNC_ALIYUN_AUTH_SERVER | 阿里云扫码授权服务。只输入可信 HTTPS 地址或回环 HTTP；更换后重新授权 | `https://taoapi.dr34m.cn` |
 | -             | TZ                | 时区                                                         | Asia/Shanghai |
+
+匿名统计默认关闭。管理员可在「系统设置 → 运行参数与 API 密钥」中切换「匿名统计」并保存。关闭并保存成功后，尚未开始发送的报告会被丢弃，再次开启也不会补发；已经开始发送的请求无法撤回。
+
+阿里云公用授权服务由第三方运营，可切换为[自建 OAuth 服务](apiServer/README.md)或使用直连模式。切换授权服务不能沿用旧授权。
 
 </details>
 
@@ -293,7 +322,7 @@ task_timeout=72
 - 行为：
   - 解析标题中“名称(年份)”并识别类型（是否包含 `Sxx`/`Exx`/`Exx-Exx` → 电视剧）
   - 如果存在同名且启用的作业，默认延迟 30 秒后触发手动执行（可通过 `WEBHOOK_DELAY` 或请求参数 `delay` 覆盖；上方 Compose 示例显式设置为 60 秒）
-  - 若不存在同名作业：检查源存在后自动创建仅手动作业并立即执行；优先使用 `WEBHOOK_OPENLIST_NAME` 指定的 OpenList 引擎，未配置时使用第一个引擎
+  - 若不存在同名作业：检查源存在后自动创建仅手动作业并立即执行；优先使用 `WEBHOOK_OPENLIST_NAME` 指定的外部 OpenList 引擎，未配置时使用首个外部引擎
   - 任务完成后根据刷新目标集合自动刷新电影媒体目录，或电视剧媒体目录及其所有季目录，并发送通知
 
 ### 运行时环境变量
@@ -302,7 +331,7 @@ task_timeout=72
 |---|---|---|
 | `WEBHOOK_DELAY` | Webhook 延迟触发时间（秒） | `60` |
 | `WEBHOOK_APIKEY` | Webhook API Key，可选。设置后，Webhook 请求必须包含 `apikey` 字段且值匹配 | `123456` |
-| `WEBHOOK_OPENLIST_NAME` | Webhook 自动创建任务时使用的 OpenList 引擎备注名；若未配置或留空，默认使用第一个引擎 | `OpenList` |
+| `WEBHOOK_OPENLIST_NAME` | Webhook 自动创建任务时使用的外部 OpenList 引擎备注名；未配置时使用首个外部引擎 | `OpenList` |
 | `TVsource` | 电视剧源根 | `/media/电视剧` |
 | `MOVsource` | 电影源根 | `/media/电影` |
 | `DST_TV_TARGETS` `DST_MOV_TARGETS` | 优先同步根集合（原样使用），存在同名目录时仅同步到这里；仅在末尾追加“名称(年份)”；支持 `,;:` 分隔 | 例如 `/shanct/电视剧` 或 `/shanct/电影` |
@@ -325,13 +354,16 @@ OpenlistSync/
 ├── main_android.py                 # Android WebView 主进程入口
 ├── buildozer.spec                  # Android arm64-v8a/armeabi-v7a 构建配置
 ├── openlistsync.spec               # PyInstaller 与 StaticX 共用打包配置
-├── logo*.png                       # Android 普通与自适应图标资源
 ├── requirements.txt                # Python 运行依赖
+├── requirements-storage.txt        # 网络存储/加密可选 wheel 依赖
+├── apiServer/                       # 可选独立 OAuth 服务和匿名累计量接收端，不代理文件流量
 ├── Dockerfile                      # 默认 Docker 镜像构建入口
 ├── docker-compose.yaml             # Docker Compose 示例
 ├── dockerfiles/                    # 多平台/不同构建方式的 Dockerfile
 ├── common/                         # 通用配置、数据库连接、日志、语言与工具方法
 │   ├── config.py                   # 读取 data/config.ini、环境变量与默认配置
+│   ├── androidPaths.py             # Android 私有运行目录和旧数据迁移
+│   ├── directoryCache.py           # 挂载目录清单持久缓存，与作业源快照分开
 │   ├── httpApp.py                  # 桌面、容器与 Android 共用的 Tornado 路由工厂
 │   ├── locales.py                  # YAML 语言包加载、语言识别与回退
 │   ├── sqlBase.py                  # SQLite 基础访问封装
@@ -340,12 +372,17 @@ OpenlistSync/
 ├── controller/                     # Tornado API 控制器
 │   ├── baseController.py           # 登录态校验与统一响应封装
 │   ├── jobController.py            # 作业、任务与引擎接口
+│   ├── jobLinksController.py       # 联动规则与派发历史
+│   ├── settingsController.py       # 可在线编辑的设置
+│   ├── storageController.py        # 内置引擎挂载、授权与浏览
 │   ├── mediaScrapingController.py  # 媒体名字刮削配置、浏览、预览、执行与任务接口
 │   ├── notifyController.py         # 通知配置接口
 │   ├── systemController.py         # 用户、语言、系统配置接口
 │   └── webhookController.py        # Webhook 入口
 ├── mapper/                         # SQLite 数据访问层
 │   ├── jobMapper.py                # 作业与任务数据
+│   ├── jobLinkMapper.py            # 联动规则与持久派发
+│   ├── storageMapper.py            # 内置引擎、存储挂载与拓扑迁移
 │   ├── mediaScrapingMapper.py      # 媒体名字刮削任务、执行日志与明细数据
 │   ├── notifyMapper.py             # 通知配置数据
 │   ├── openlistMapper.py           # OpenList 引擎数据
@@ -357,12 +394,17 @@ OpenlistSync/
 │   ├── main.py                     # Android 后台服务与本机日志页入口
 │   ├── mediaScraping/              # 媒体名字刮削配置、预览、后台任务、日志与中止逻辑
 │   ├── openlist/                   # OpenList API 客户端与引擎管理
+│   ├── engine/                     # 引擎选择、并发额度与作业视图
+│   ├── storage/                    # 挂载管理、凭据、路径保护、加密和各驱动
+│   │   └── mirrorReplace.py        # 本地镜像冲突的暂存、校验与回滚
 │   ├── syncJob/                    # 作业调度、同步执行、任务统计
-│   ├── notify/                     # 通知发送
+│   │   └── targetPreflight.py      # 按目标实际拼写逐级检查待写路径
+│   ├── notify/                     # 通知发送、自定义模板及渠道响应校验
 │   ├── system/                     # 启动初始化、日志清理、用户与系统配置
 │   └── webhook/                    # Webhook 解析、自动建作业与刷新
 ├── web/                            # 当前 Vue 3 + Vite 前端源码
-│   ├── public/                     # 前端公共静态资源
+│   ├── public/                     # 公共静态资源；logo.svg 是唯一项目品牌 Logo 源图
+│   │   └── logo.svg
 │   ├── src/
 │   │   ├── api/                    # 前端 API 封装
 │   │   ├── router/                 # 前端路由
@@ -371,22 +413,27 @@ OpenlistSync/
 │   │   └── views/                  # 页面与组件，含作业管理、媒体名字刮削和集中式系统设置等
 │   ├── package.json                # 前端依赖与脚本
 │   └── vite.config.js              # Vite 开发服务与代理配置
-├── tests/                          # 后端迁移、配置、同步过滤与通知测试
+├── tests/                          # 后端迁移、同步与通知回归；integration/ 含独立 OpenList、FTP/FTPS 和 SMB2 回环测试
 ├── README/                         # README 引用的截图资源
 ├── doc/                            # 文档与历史 changelog
 └── data/                           # 源码启动脚本与本地运行数据
     ├── start.py                    # 源码模式安装依赖、启动、停止与重启脚本
     ├── openlistsync.db             # SQLite 数据库（本地生成，不提交）
     ├── config.ini                  # 可选运行配置
-    ├── secret.key                  # Cookie 签名密钥
+    ├── secret.key                  # 会话签名与挂载凭据密封所需，须私下备份
     └── log/                        # 运行日志
 ```
 
+
+应用安装图标由 `web/public/logo.svg` 统一生成到 `web/dist/native-icons/`，不在源码树或公共网页资源中维护 PNG/ICO 副本。CI 发布流程、Docker 构建会自动生成图标；普通 `npm run build` 只构建网页。手动准备桌面或 Android 包时，在 `web/` 下运行 `npm run build:native`，需预装 librsvg 和 ImageMagick（`rsvg-convert`、`magick` 或 `convert`）及 POSIX shell。Docker 本地构建需先在 `web/` 下运行 `npm ci && npm run build`；若缺少 `web/dist/index.html`，Dockerfile 会明确提示并停止。
 
 ## 接口概览
 
 - `GET/POST/PUT/DELETE /svr/openlist` 引擎管理（列表、子目录、增删改）
 - `GET/POST/PUT/DELETE /svr/job` 作业管理（列表、详情、手动执行、启用/禁用、中止、删除）
+- `GET/POST/DELETE /svr/job/links` 作业联动与调度历史
+- `GET/PUT /svr/settings` 运行设置；`GET/PUT /svr/settings/api-key` 管理通用/执行密钥。`Authorization` 直接传入密钥，执行密钥只允许 `PUT /svr/job`，JSON 为 `{"pause":null}` 和可选的正整数 `id`，不能管理挂载或批量启停。
+- `GET/POST/PUT/DELETE /svr/storage` 内置引擎挂载、目录浏览、测试连接与云端文件操作；`remoteBrowse` / `remoteMkdir` 用于 SMB、FTP、SFTP，`aliyunBrowse` / `aliyunMkdir` 用于选定云盘。crypt 选择器的 `backingBrowse` / `backingMkdir` 绑定 `engineId`、`mountId` 和 `configVersion`；挂载变更后需重新选择。管理列表不包含已保存的明文凭据。
 - `GET/POST/PUT/DELETE /svr/notify` 通知配置（列表、增删改、测试）
 - `GET/POST /svr/language` 后端默认语言读取与修改
 - `GET/POST /svr/system/config` 系统配置、全局排除项与通用代理服务器

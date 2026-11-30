@@ -306,6 +306,8 @@ def refresh_after_task(job, status):
     content = (G('refresh_success_content').format("\n".join(ok_list)) if not fail_list_str
                else G('refresh_failure_content').format("\n".join(fail_list_str)))
     for notify in notify_list:
+        if notify.get('onlyFailed') and not fail_list_str:
+            continue
         try:
             notifyService.sendNotify(notify, title, content, False)
             logger.info(

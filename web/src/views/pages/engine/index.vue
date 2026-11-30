@@ -1,11 +1,13 @@
 <script setup>
 import { onMounted, ref, computed, watch } from "vue";
-import { openlistDelete, openlistGet, openlistPost, openlistPut } from "@/api/job";
+import { openlistDelete, openlistGet, openlistPost, openlistPut, openlistUpdateCopyConcurrency } from "@/api/job";
 import { getMediaScrapingConfig, saveMediaScrapingConfig } from "@/api/mediaScraping";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
-import { Pencil, Plus, Save, Trash2 } from "@lucide/vue";
+import { FolderOpen, HardDrive, Pencil, Plus, Save, Trash2 } from "@lucide/vue";
+import { isBuiltin, isProtected } from "@/utils/storageMount";
+import StorageManager from "./StorageManager.vue";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -14,7 +16,10 @@ const getLoading = ref(false);
 const deleteLoading = ref(false);
 const editLoading = ref(false);
 const editData = ref(null);
+const originalEditData = ref(null);
 const editFlag = ref(false);
+const storageEngine = ref(null);
+const externalEngines = computed(() => openlistList.value.filter(item => !isBuiltin(item)));
 const editShow = ref(false);
 const formRef = ref();
 const configMode = ref(route.query.type === "mediaScraping" ? "mediaScraping" : "openlist");
@@ -137,15 +142,22 @@ const addShow = () => {
     remark: "",
     url: "",
     token: "",
+    copyConcurrency: 5,
   };
+  originalEditData.value = null;
   editShow.value = true;
 };
 
 const editShowDialog = (row) => {
+  if (isProtected(row)) return;
   editData.value = {
-    ...row,
+    id: row.id,
+    url: row.url,
+    remark: row.remark,
     token: "",
+    copyConcurrency: row.copyConcurrency || 5,
   };
+  originalEditData.value = { url: row.url, remark: row.remark };
   editFlag.value = true;
   editShow.value = true;
 };
@@ -169,8 +181,19 @@ const submit = () => {
   formRef.value.validate((valid) => {
     if (!valid) return;
     editData.value.url = ensureHttpPrefix(editData.value.url);
+    const concurrency = Number(editData.value.copyConcurrency);
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 100) {
+      ElMessage.error(t("engine.copyConcurrencyRule"));
+      return;
+    }
+    editData.value.copyConcurrency = concurrency;
     editLoading.value = true;
-    const request = editFlag.value ? openlistPut(editData.value) : openlistPost(editData.value);
+    const concurrencyOnly = editFlag.value && editData.value.token === "" && originalEditData.value
+      && editData.value.url === ensureHttpPrefix(originalEditData.value.url)
+      && editData.value.remark === originalEditData.value.remark;
+    const request = concurrencyOnly
+      ? openlistUpdateCopyConcurrency(editData.value.id, concurrency)
+      : editFlag.value ? openlistPut(editData.value) : openlistPost(editData.value);
     request
       .then((res) => {
         ElMessage({
@@ -186,14 +209,15 @@ const submit = () => {
   });
 };
 
-const delOpenlist = (openlistId) => {
+const delOpenlist = (row) => {
+  if (isProtected(row)) return;
   ElMessageBox.confirm(t("engine.deleteConfirm"), t("common.tips"), {
     confirmButtonText: t("common.confirm"),
     cancelButtonText: t("common.cancel"),
     type: "warning",
   }).then(() => {
     deleteLoading.value = true;
-    openlistDelete(openlistId)
+    openlistDelete(row.id)
       .then((res) => {
         ElMessage({
           message: res.msg,
@@ -228,18 +252,22 @@ onMounted(() => {
     <div v-else-if="configMode === 'openlist'" class="card-box">
       <article class="card-item" v-for="item in openlistList" :key="item.id">
         <div class="card-item-top">
-          <el-image src="/openlist.svg" fit="contain" class="engine-logo" />
+          <HardDrive v-if="isBuiltin(item)" class="engine-logo" aria-hidden="true" />
+          <el-image v-else src="/openlist.svg" fit="contain" class="engine-logo" />
           <div class="engine-info">
             <div class="card-item-user">
-              {{ item.userName }}
-              <div class="card-item-remark" v-if="item.remark != null">[{{ item.remark }}]</div>
+              {{ isBuiltin(item) ? t('engine.builtin') : (item.userName || 'OpenList') }}
+              <div class="card-item-remark" v-if="!isBuiltin(item) && item.remark">[{{ item.remark }}]</div>
             </div>
-            <div class="card-item-url">{{ item.url }}</div>
+            <div class="card-item-url">{{ isBuiltin(item) ? t('engine.protected') : item.url }}</div>
           </div>
         </div>
-        <div class="card-item-bottom">
+        <div v-if="isBuiltin(item)" class="card-item-bottom">
+          <el-button size="small" plain :icon="FolderOpen" @click="storageEngine = item">{{ t('mount.manage') }}</el-button>
+        </div>
+        <div v-else-if="!isProtected(item)" class="card-item-bottom">
           <el-button size="small" plain :icon="Pencil" @click="editShowDialog(item)">{{ $t("common.edit") }}</el-button>
-          <el-button size="small" type="danger" text :icon="Trash2" :loading="deleteLoading" @click="delOpenlist(item.id)">{{ $t("common.delete") }}</el-button>
+          <el-button size="small" type="danger" text :icon="Trash2" :loading="deleteLoading" @click="delOpenlist(item)">{{ $t("common.delete") }}</el-button>
         </div>
       </article>
       <button v-if="openlistList.length === 0" type="button" class="empty-card" @click="addShow">
@@ -258,7 +286,7 @@ onMounted(() => {
               :placeholder="$t('engineScraping.defaultEnginePlaceholder')"
               class="config-width"
             >
-              <el-option v-for="item in openlistList" :key="item.id" :label="item.remark || item.url" :value="item.id">
+              <el-option v-for="item in externalEngines" :key="item.id" :label="item.remark || item.url" :value="item.id">
                 <span>{{ item.remark || item.url }}</span>
                 <span class="option-url">{{ item.url }}</span>
               </el-option>
@@ -352,6 +380,7 @@ onMounted(() => {
       </el-form>
     </div>
 
+    <StorageManager v-if="storageEngine" :engine-id="storageEngine.id" @close="storageEngine = null" />
     <el-dialog :close-on-click-modal="false" v-model="editShow" :title="editFlag ? $t('engine.edit') : $t('engine.add')" width="600px" :append-to-body="true">
       <el-form :model="editData" :rules="editFlag ? editRule : addRule" ref="formRef" v-if="editShow" label-width="80px">
         <el-form-item prop="url" :label="$t('engine.address')">
@@ -359,6 +388,9 @@ onMounted(() => {
         </el-form-item>
         <el-form-item prop="remark" :label="$t('engine.remark')">
           <el-input v-model="editData.remark" :placeholder="$t('engine.remarkPlaceholder')" />
+        </el-form-item>
+        <el-form-item prop="copyConcurrency" :label="$t('engine.copyConcurrency')">
+          <el-input-number v-model="editData.copyConcurrency" :min="1" :max="100" :precision="0" :value-on-clear="5" />
         </el-form-item>
         <el-form-item prop="token" :label="$t('engine.token')">
           <el-input

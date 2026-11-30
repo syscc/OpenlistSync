@@ -57,13 +57,20 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: 安装依赖并构建前端
+      - name: 安装前端依赖
         working-directory: web
         run: |
           sed -i "s/__version_placeholder__/$VERSION/g" src/locales/zh-CN.yaml src/locales/en.yaml
           npm ci
-          npm run build
 
+      - name: 安装原生图标生成工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin imagemagick
+
+      - name: 构建前端及安装图标
+        working-directory: web
+        run: npm run build:native
       - name: 上传artifact
         uses: actions/upload-artifact@v4
         with:
@@ -217,10 +224,15 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 安装依赖并构建打包
+      - name: 安装运行与存储依赖
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          tr -d '\r' < dockerfiles/install-storage-wheels.sh | sh -s -- "$PLATFORM"
+
+      - name: 构建打包
         run: |
           python -m pip install 'pyinstaller>=6,<7'
-          python -m pip install -r requirements.txt
           python -m PyInstaller ${{ env.APP_NAME }}.spec
           cd dist
           pwsh -Command "Compress-Archive -Path * -DestinationPath '${{ env.APP_NAME }}-${{ env.VERSION }}-windows-${{ env.PLATFORM }}.zip'"
@@ -273,6 +285,7 @@ jobs:
         run: |
           python -m pip install 'pyinstaller>=6,<7'
           python -m pip install -r requirements.txt
+          sh dockerfiles/install-storage-wheels.sh "$PLATFORM"
           python -m PyInstaller "$APP_NAME.spec"
           cd dist
           tar czf "$APP_NAME-$VERSION-darwin-$PLATFORM.tar.gz" .
@@ -331,6 +344,7 @@ jobs:
             -w /app \
             -e APP_NAME="${APP_NAME}" \
             -e LIB_PATH="${LIB}" \
+            -e OPENLISTSYNC_STATICX=1 \
             "${IMG}" \
             sh -c '
               set -e
@@ -341,8 +355,9 @@ jobs:
 
               python -m pip install --upgrade pip
               python -m pip install setuptools wheel scons hatchling
-              python -m pip install --no-build-isolation "pyinstaller>=6,<7" staticx
+              python -m pip install --no-build-isolation "pyinstaller>=6,<7" staticx "tzdata==2026.3"
               python -m pip install -r requirements.txt
+              sh dockerfiles/install-storage-wheels.sh "$(dpkg --print-architecture)"
 
               export LD_LIBRARY_PATH="/usr/local/lib:${LIB_PATH}"
               python -m PyInstaller "${APP_NAME}.spec" \
@@ -457,18 +472,61 @@ jobs:
           sed -i "/^version[[:space:]]*=/a android.numeric_version = $numeric_version" "$BUILDOZER_SPEC"
           grep -E "^(version|android.numeric_version)" "$BUILDOZER_SPEC"
 
+      - name: 准备Android签名密钥
+        id: android_signing
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          shopt -s nocasematch
+          umask 077
+          # AGP must neither reuse nor replace a runner's existing debug keystore.
+          key_dir=$(mktemp -d "$RUNNER_TEMP/openlistsync-sign.XXXXXXXX")
+          echo "key_dir=$key_dir" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_USER_HOME=$key_dir" >> "$GITHUB_ENV"
+          if [[ -n "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]]; then
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$key_dir/debug.keystore"
+            digest=$(keytool -exportcert -keystore "$key_dir/debug.keystore" -alias androiddebugkey -storepass android | shasum -a 256)
+            echo "cert_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+          elif [[ "$VERSION" != *dev* ]]; then
+            echo '::error::非 dev 构建必须配置 ANDROID_DEBUG_KEYSTORE_BASE64'
+            exit 1
+          else
+            echo '::warning::dev 构建将使用临时签名，不能保证覆盖升级'
+          fi
+
       - name: 编译Android Debug APK
         run: PYTHONWARNINGS="ignore:Unable to find acceptable character detection:UserWarning" buildozer -v android debug
 
       - name: 整理Android产物
+        env:
+          EXPECTED_SHA256: ${{ steps.android_signing.outputs.cert_sha256 }}
         run: |
-          mkdir -p dist
-          apk_path=$(find bin -maxdepth 1 -name '*.apk' -print -quit)
-          if [ -z "$apk_path" ]; then
-            echo "::error::未找到编译产物 APK"
+          set -euo pipefail
+          shopt -s nullglob nocasematch
+          apks=(bin/*.apk)
+          if (( ${#apks[@]} != 1 )); then
+            echo '::error::预期恰好一个 APK'
             exit 1
           fi
-          cp "$apk_path" "dist/${APP_NAME}-${VERSION}-android-debug.apk"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          test -x "$apksigner"
+          report=$(LC_ALL=C "$apksigner" verify --print-certs "${apks[0]}")
+          actual=$(printf '%s\n' "$report" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p')
+          if ! [[ "$actual" =~ ^[[:xdigit:]]{64}$ ]] ||
+             [[ -n "$EXPECTED_SHA256" && "$actual" != "$EXPECTED_SHA256" ]] ||
+             [[ -z "$EXPECTED_SHA256" && "$VERSION" != *dev* ]]; then
+            echo '::error::APK 签名证书指纹未通过校验'
+            exit 1
+          fi
+          mkdir -p dist
+          cp "${apks[0]}" "dist/${APP_NAME}-${VERSION}-android-debug.apk"
+
+      - name: 清理本次Android临时签名密钥
+        if: always() && steps.android_signing.outputs.key_dir != ''
+        env:
+          KEY_DIR: ${{ steps.android_signing.outputs.key_dir }}
+        run: rm -f -- "$KEY_DIR/debug.keystore"
 
       - name: 上传artifact
         uses: actions/upload-artifact@v4

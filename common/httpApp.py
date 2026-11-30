@@ -7,13 +7,14 @@ from tornado.web import Application, RequestHandler, StaticFileHandler
 
 from controller import (
     jobController,
+    jobLinksController,
     mediaScrapingController,
     notifyController,
+    settingsController,
+    storageController,
     systemController,
     webhookController,
 )
-
-
 SENSITIVE_QUERY_KEYS = {
     'access_token',
     'api_key',
@@ -84,9 +85,13 @@ def make_app(server_cfg, front_dir=None):
         (r'/svr/system/config', systemController.Config),
         (r'/svr/system/proxy/reveal', systemController.ProxyReveal),
         (r'/svr/system/proxy/test', systemController.ProxyTest),
+        (r'/svr/settings', settingsController.Settings),
+        (r'/svr/settings/api-key', systemController.ApiKey),
         (r'/svr/media/scraping', mediaScrapingController.MediaScraping),
         (r'/svr/openlist', jobController.OpenList),
+        (r'/svr/storage', storageController.Storage),
         (r'/svr/job', jobController.Job),
+        (r'/svr/job/links', jobLinksController.JobLinks),
         (r'/svr/notify', notifyController.Notify),
         (r'/webhook', webhookController.Webhook),
         (r'/', MainIndex, {'front_dir': front_dir}),

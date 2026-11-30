@@ -1,0 +1,4 @@
+requests>=2.31,<3
+tornado>=6.4,<7
+qrcode[pil]>=7.4,<9
+Pillow>=10,<12

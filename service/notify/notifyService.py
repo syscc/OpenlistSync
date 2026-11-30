@@ -4,7 +4,8 @@ import requests
 
 from common.LNG import G
 from mapper import notifyMapper
-from service.notify import sc
+from service.notify import custom, push, sc
+from service.notify.transport import response_json as _response_json, safe_request as _safe_request
 
 NOTIFY_REQUIRED_FIELDS = {
     1: ('sendKey',),
@@ -26,8 +27,14 @@ def validateNotify(notify):
         method = int(method_value)
     else:
         raise Exception(G('notify_method_invalid'))
-    if method not in range(5):
+    if method not in range(9):
         raise Exception(G('notify_method_invalid'))
+    if 'onlyFailed' in notify and (type(notify['onlyFailed']) is not int or notify['onlyFailed'] not in (0, 1)):
+        raise ValueError(G('notify_invalid_only_failed'))
+    if notify.get('remark') is not None:
+        if not isinstance(notify['remark'], str):
+            raise ValueError(G('notify_invalid_remark'))
+        notify['remark'] = notify['remark'].strip() or None
 
     raw_params = notify.get('params')
     try:
@@ -63,29 +70,18 @@ def validateNotify(notify):
                 or not isinstance(agent_id, (str, int))
                 or not str(agent_id).strip()):
             raise Exception(G('notify_config_invalid'))
+    elif method == 5:
+        custom.validate(params)
+    elif method == 6:
+        custom.barkUrl(params)
+    elif method == 7:
+        push.pushPlusData(params)
+    elif method == 8:
+        push.pushDeerUrl(params)
 
     notify['method'] = method
     notify['params'] = json.dumps(params, ensure_ascii=False)
     return params
-
-
-def _safe_request(request_func, *args, **kwargs):
-    try:
-        return request_func(*args, **kwargs)
-    except requests.RequestException:
-        raise Exception(G('notify_request_failed')) from None
-
-
-def _response_json(response):
-    if response.status_code != 200:
-        raise Exception(G('notify_response_invalid'))
-    try:
-        result = response.json()
-    except ValueError:
-        raise Exception(G('notify_response_invalid')) from None
-    if not isinstance(result, dict):
-        raise Exception(G('notify_response_invalid'))
-    return result
 
 
 def getNotifyList(needEnable=False):
@@ -104,7 +100,7 @@ def addNewNotify(notify):
     :return:
     """
     validateNotify(notify)
-    notifyMapper.addNotify(notify)
+    notifyMapper.addNotify({'onlyFailed': 0, 'remark': None, **notify})
 
 
 def editNotify(notify):
@@ -161,6 +157,7 @@ def sendNotify(notify, title, content, needNotSync=False):
         2: {'url': '', 'notSendNull': False}
         3: {'corpid': '', 'agentid': '', 'corpsecret': '', 'notSendNull': False}
         4: {'url': '', 'notSendNull': False}
+        5: advanced custom HTTP; 6: Bark; 7: pushPlus; 8: PushDeer
     """
     timeout = (10, 30)
     params = validateNotify(notify)
@@ -184,16 +181,11 @@ def sendNotify(notify, title, content, needNotSync=False):
                 raise Exception("ContentType not allowed")
         else:
             raise Exception("Method not supported")
-        if r.status_code != 200:
+        if not 200 <= r.status_code < 300:
             raise Exception(G('notify_response_invalid'))
     elif notify['method'] == 1:
         # server酱
-        try:
-            sc.send(params['sendKey'], title, timeout, content)
-        except requests.RequestException:
-            raise Exception(G('notify_request_failed')) from None
-        except Exception:
-            raise Exception(G('notify_response_invalid')) from None
+        sc.send(params['sendKey'], title, timeout, content)
     elif notify['method'] == 2:
         # 钉钉群机器人
         r = _safe_request(requests.post, params['url'], json={
@@ -204,7 +196,7 @@ def sendNotify(notify, title, content, needNotSync=False):
         }, timeout=timeout)
         rst = _response_json(r)
         if rst.get('errcode') != 0:
-            raise Exception(rst.get('errmsg') or G('notify_response_invalid'))
+            raise Exception(G('notify_response_invalid'))
     elif notify['method'] == 3:
         # 企业微信应用消息
         # 获取access_token
@@ -215,7 +207,7 @@ def sendNotify(notify, title, content, needNotSync=False):
             timeout=timeout)
         token_data = _response_json(token_response)
         if token_data.get('errcode') != 0 or not token_data.get('access_token'):
-            raise Exception(token_data.get('errmsg') or G('notify_response_invalid'))
+            raise Exception(G('notify_response_invalid'))
         access_token = token_data['access_token']
         
         # 发送消息
@@ -236,7 +228,7 @@ def sendNotify(notify, title, content, needNotSync=False):
                           timeout=timeout)
         rst = _response_json(r)
         if rst.get('errcode') != 0:
-            raise Exception(rst.get('errmsg') or G('notify_response_invalid'))
+            raise Exception(G('notify_response_invalid'))
     elif notify['method'] == 4:
         # Lark群机器人
         r = _safe_request(requests.post, params['url'], json={
@@ -258,6 +250,14 @@ def sendNotify(notify, title, content, needNotSync=False):
         }, timeout=timeout)
         rst = _response_json(r)
         if rst.get('code') != 0:
-            raise Exception(rst.get('msg') or G('notify_response_invalid'))
+            raise Exception(G('notify_response_invalid'))
+    elif notify['method'] == 5:
+        custom.send(params, title, content, timeout)
+    elif notify['method'] == 6:
+        custom.sendBark(params, title, content, timeout)
+    elif notify['method'] == 7:
+        push.sendPushPlus(params, title, content, timeout)
+    elif notify['method'] == 8:
+        push.sendPushDeer(params, title, content, timeout)
     else:
         raise Exception(G('notify_method_invalid'))

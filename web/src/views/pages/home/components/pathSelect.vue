@@ -1,103 +1,57 @@
 <script setup>
 import { ref } from "vue";
-import { openlistGetPath } from "@/api/job";
+import { ElMessageBox } from "element-plus";
+import { FolderPlus } from "@lucide/vue";
+import { openlistGetPath, openlistMkdir } from "@/api/job";
+import { safeSegment } from "@/utils/storageMount";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps({
-  openlistId: {
-    type: Number,
-    default: null,
-  },
-});
+const props = defineProps({ openlistId: Number });
 const emit = defineEmits(["submit"]);
 const { t } = useI18n();
-const dialogShow = ref(false);
-const pathLoading = ref(false);
-const cuPath = ref(null);
-const treeProps = {
-  label: "path",
-  children: "child",
-  isLeaf: "leaf",
-};
-
-const show = () => {
-  dialogShow.value = true;
-};
-
-const getPath = async (path) => {
-  pathLoading.value = true;
+const dialogShow = ref(false), selected = ref(null), tree = ref(null), saving = ref(false);
+function show() { selected.value = null; dialogShow.value = true; }
+async function loadNode(node, resolve, reject) {
+  const parent = node.level ? node.data.path : "/";
   try {
-    const res = await openlistGetPath(props.openlistId, path);
-    return res.data;
-  } catch {
-    return [];
-  } finally {
-    pathLoading.value = false;
-  }
-};
-
-const buildPath = (node) => {
-  let path = "/";
-  let cup = node;
-  for (let i = 0; i < node.level; i++) {
-    path = "/" + cup.data.path + path;
-    cup = cup.parent;
-  }
-  return path;
-};
-
-const loadNode = async (node, resolve) => {
-  resolve(await getPath(buildPath(node)));
-};
-
-const closeShow = () => {
-  dialogShow.value = false;
-  cuPath.value = null;
-};
-
-const nodeClick = (dt, node) => {
-  cuPath.value = buildPath(node);
-};
-
-const submit = () => {
-  emit("submit", cuPath.value);
-  closeShow();
-};
-
-defineExpose({
-  show,
-});
+    const { data } = await openlistGetPath(props.openlistId, parent);
+    resolve(data.filter(item => safeSegment(item.path)).map(item => ({ label: item.path, path: `${parent}${item.path}/` })));
+  } catch { reject(); }
+}
+async function createFolder(parent) {
+  if (saving.value) return;
+  const engineId = props.openlistId;
+  saving.value = true;
+  try {
+    const { value } = await ElMessageBox.prompt(parent.path, t("pathSelect.newFolder"), {
+      inputValidator: value => safeSegment(value?.trim()) && !value.includes(':') || t("mount.invalidName"),
+      confirmButtonText: t("common.confirm"), cancelButtonText: t("common.cancel"),
+    });
+    if (engineId !== props.openlistId || !dialogShow.value) return;
+    const label = value.trim(), path = `${parent.path}${label}/`;
+    await openlistMkdir({ openlistId: engineId, path });
+    if (!tree.value || !dialogShow.value || engineId !== props.openlistId) return;
+    const node = tree.value.getNode(parent.path);
+    if (node.loaded) {
+      if (!tree.value.getNode(path)) tree.value.append({ label, path }, parent);
+      node.expand(); tree.value.setCurrentKey(path);
+    } else node.expand(() => tree.value?.setCurrentKey(path));
+    selected.value = path;
+  } catch { /* Request errors are reported by the interceptor; cancelling the prompt is harmless. */ }
+  finally { saving.value = false; }
+}
+function submit() { if (selected.value) emit("submit", selected.value); dialogShow.value = false; }
+defineExpose({ show });
 </script>
-
 <template>
-  <el-dialog top="8vh" :close-on-click-modal="false" v-model="dialogShow" :title="$t('pathSelect.title')" width="520px" :append-to-body="true">
-    <el-tree
-      v-loading="pathLoading"
-      :props="treeProps"
-      :load="loadNode"
-      lazy
-      highlight-current
-      check-on-click-node
-      @node-click="nodeClick"
-      v-if="dialogShow"
-    />
-    <template #footer>
-      <el-button @click="closeShow">{{ t("common.cancel") }}</el-button>
-      <el-button type="primary" @click="submit" :disabled="cuPath == null">
-        {{ cuPath == null ? t("pathSelect.selectFirst") : t("common.confirm") }}
-      </el-button>
-    </template>
+  <el-dialog v-model="dialogShow" top="8vh" width="min(520px, 94vw)" append-to-body :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" :title="t('pathSelect.title')">
+    <el-tree v-if="dialogShow" ref="tree" :key="openlistId" node-key="path" :load="loadNode" lazy highlight-current @node-click="item => selected = item.path">
+      <template #default="{ node, data }"><span class="dir"><span :title="data.path">{{ data.label }}</span><el-button link type="primary" :icon="FolderPlus" :aria-label="t('pathSelect.newFolder')" :title="t('pathSelect.newFolder')" :disabled="saving || node.loading || node.level === 0" @click.stop="createFolder(data)" /></span></template>
+    </el-tree>
+    <template #footer><el-button :disabled="saving" @click="dialogShow = false">{{ t('common.cancel') }}</el-button><el-button type="primary" :disabled="!selected || saving" @click="submit">{{ selected ? t('common.confirm') : t('pathSelect.selectFirst') }}</el-button></template>
   </el-dialog>
 </template>
-
-<style lang="scss" scoped>
-@media (max-width: 768px) {
-  :deep(.el-tree) {
-    overflow-x: auto;
-  }
-
-  :deep(.el-tree-node__content) {
-    min-width: max-content;
-  }
-}
+<style scoped>
+.dir { display: flex; align-items: center; justify-content: space-between; flex: 1; min-width: 0; gap: 8px; }
+.dir span { overflow: hidden; text-overflow: ellipsis; }
 </style>

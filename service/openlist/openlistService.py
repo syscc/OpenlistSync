@@ -1,85 +1,87 @@
-import logging
- 
+from urllib.parse import urlsplit, urlunsplit
 
 from common.LNG import G
-from mapper.openlistMapper import getOpenlistById, addOpenlist, removeOpenlist, getOpenlistList, updateOpenlist
+from common.config import getConfig
+from mapper import openlistMapper
+from service.engine import engineService
 from service.openlist.openlistClient import OpenListClient
 
-openlistClientList = {}
+
+def _publicUrl(url):
+    if not url:
+        return url
+    # A legacy URL can contain userinfo or a signed query. Neither belongs in a listing.
+    try:
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    except ValueError:
+        return ''
 
 
 def getClientList():
-    clientList = getOpenlistList()
-    for client in clientList:
-        del client['token']
-    return clientList
+    fields = ('id', 'remark', 'userName', 'createTime', 'engineType', 'systemKey', 'protected', 'copyConcurrency')
+    return [{**{key: row[key] for key in fields if key in row}, 'url': _publicUrl(row['url'])}
+            for row in openlistMapper.getOpenlistList()]
 
 
 def getClientById(openlistId):
-    global openlistClientList
-    if openlistId not in openlistClientList:
-        ol = getOpenlistById(openlistId)
-        openlistClientList[openlistId] = OpenListClient(ol['url'], ol['token'], openlistId)
-    return openlistClientList[openlistId]
+    return engineService.getClientById(openlistId)
 
 
 def updateClient(openlist):
-    openlistId = openlist['id']
-    if openlist['remark'] is not None and openlist['remark'].strip() == '':
-        openlist['remark'] = None
-    if 'token' in openlist:
-        if openlist['token'] is None:
-            del openlist['token']
-        else:
-            openlist['token'] = openlist['token'].strip()
-            if openlist['token'] == '':
-                del openlist['token']
-    if openlist['url'].endswith('/'):
-        openlist['url'] = openlist['url'][:-1]
-    olOld = getOpenlistById(openlistId)
-    if olOld['url'] != openlist['url'] or 'token' in openlist:
-        if 'token' not in openlist:
-            raise Exception(G('without_token'))
-        client = OpenListClient(openlist['url'], openlist['token'], openlistId)
-        openlistClientList[openlistId] = client
-    updateOpenlist(openlist)
+    openlistId = openlistMapper.validateId(openlist['id'])
+    with engineService.engineLock(openlistId):
+        old = openlistMapper.getExternalOpenlistById(openlistId)
+        openlistMapper.requireExternal(openlist)
+        value = openlist.get('copyConcurrency', old['copyConcurrency'])
+        value = engineService.validateCopyConcurrency(value)
+        if 'copyConcurrency' in openlist and set(openlist) - {'__user', '__lang'} <= {'id', 'copyConcurrency'}:
+            engineService.updateCopyConcurrency(openlistId, value)
+            return
+        url = openlist['url'].rstrip('/')
+        if url == _publicUrl(old['url']):
+            url = old['url']
+        token = (openlist.get('token') or '').strip()
+        data = {'id': openlistId, 'remark': openlist['remark'] or None, 'url': url, 'copyConcurrency': value}
+        if data['remark'] is not None and not data['remark'].strip():
+            data['remark'] = None
+        client = None
+        if url != old['url'] or token:
+            engineService.requireIdle(openlistId)
+            if not token:
+                raise ValueError(G('without_token'))
+            client = OpenListClient(url, token, openlistId)
+            data.update(token=token, userName=client.user)
+        limiter = engineService.getCopyLimiter(openlistId)
+        limiter.resize(value, lambda: openlistMapper.updateOpenlist(data))
+        if client is not None:
+            engineService.clientList[openlistId] = client
 
 
 def addClient(openlist):
-    if openlist['remark'] is not None and openlist['remark'].strip() == '':
-        openlist['remark'] = None
-    if openlist['url'].endswith('/'):
-        openlist['url'] = openlist['url'][:-1]
-    try:
-        client = OpenListClient(openlist['url'], openlist['token'])
-        openlistId = addOpenlist({
-            'remark': openlist['remark'],
-            'url': openlist['url'],
-            'userName': client.user,
-            'token': openlist['token']
-        })
-        client.updateOpenListId(openlistId)
-    except Exception as e:
-        logger = logging.getLogger()
-        logger.error(G('add_openlist_client_fail').format(str(e)))
-        raise Exception(e)
-    else:
-        global openlistClientList
-        openlistClientList[openlistId] = client
+    openlistMapper.requireExternal(openlist)
+    url = openlist['url'].rstrip('/')
+    token = openlist['token'].strip()
+    value = engineService.validateCopyConcurrency(openlist.get('copyConcurrency', getConfig()['server'].get('max_copy', 5)))
+    client = OpenListClient(url, token)
+    openlistMapper.addOpenlist({
+        'remark': openlist['remark'] if (openlist['remark'] or '').strip() else None,
+        'url': url, 'userName': client.user, 'token': token, 'copyConcurrency': value,
+    })
 
 
 def removeClient(openlistId):
-    global openlistClientList
-    if openlistId in openlistClientList:
-        del openlistClientList[openlistId]
-    removeOpenlist(openlistId)
+    openlistId = openlistMapper.validateId(openlistId)
+    with engineService.engineLock(openlistId):
+        engineService.requireIdle(openlistId)
+        openlistMapper.removeOpenlist(openlistId)
+        engineService.invalidateClient(openlistId)
+        engineService.copyLimiters.pop(openlistId, None)
 
 
 def getChildPath(openlistId, path):
-    client = getClientById(openlistId)
-    return client.filePathList(path)
+    return getClientById(openlistId).filePathList(path)
 
 
 def mkdir(openlistId, path):
-    client = getClientById(openlistId)
-    return client.mkdir(path)
+    return getClientById(openlistId).mkdir(path)

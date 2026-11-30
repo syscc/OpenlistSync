@@ -3,7 +3,7 @@ name: build-pipReq
 on:
   push:
     branches: [ 'main' ]
-    paths: [ 'dockerfiles/pipReq.Dockerfile', 'requirements.txt' ]
+    paths: [ 'dockerfiles/pipReq.Dockerfile', 'dockerfiles/install-storage-wheels.sh', 'requirements*.txt' ]
   workflow_dispatch: {}
 
 env:

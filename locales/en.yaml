@@ -35,10 +35,30 @@ disable_fail: "Failed to pause the scheduled task due to: {}"
 cancel_fail: "The task cancellation process failed due to: {}"
 disable_then_edit: Please disable the job before editing it
 disabled_job_cannot_run: Disabled jobs cannot be run
+move_dir_unverified: "Could not confirm the source directory is empty: {}"
+move_dir_cleanup_failed: "Could not finish source directory cleanup: {}"
+move_dir_cleanup_unsupported: "Job {}: source directories retained; storage does not support non-recursive empty-directory removal."
+sync_remove_canceled: Removal canceled because the job stopped or the scan failed
+sync_cancel_unconfirmed: The engine did not confirm cancellation; check the remote task.
+sync_identity_missing: Cannot verify the job configuration; nothing was removed.
+sync_identity_changed: Job configuration changed during sync; deletion skipped.
+move_identity_unverified: Cannot verify that the source and destination refer to separate storage locations. The source was retained. Use copy mode for transfers between these mounts.
+sync_delivery_verified: "Fresh target listing confirmed delivery after the engine reported: {}"
+crypt_name_conflict: The encrypted name conflicts with existing data. Nothing was overwritten.
+crypt_name_record_invalid: A long-name record is missing, corrupt or for a different key.
+crypt_name_too_long: Encrypted names may not exceed 4096 UTF-8 bytes.
+crypt_path_busy: Another operation is writing this encrypted path.
+sync_target_conflict: A retained entry blocks this destination. No data was overwritten.
+sync_target_changed: The destination file changed after scanning or is outside the size filter; nothing was removed.
+local_path_protected: The selected path is protected or contains protected files.
 cannot_disable_manual_job: Manual-only jobs cannot be disabled
 file_size_invalid: File size filters must be non-negative integer byte values
 file_size_range_invalid: The minimum file size cannot exceed the maximum file size
+runtime_settings_invalid: Unsupported runtime setting or invalid value
+runtime_settings_write_failed: Could not read or save the configuration file; settings have not changed
 notify_config_invalid: The notification configuration is incomplete or invalid
+notify_invalid_only_failed: The notify-only-on-failure switch must be 0 or 1
+notify_invalid_remark: Notification note must be text
 notify_method_invalid: Unsupported notification method
 notify_response_invalid: The notification service returned an unrecognized response
 notify_request_failed: The notification service request failed
@@ -71,6 +91,11 @@ media_notify_title: "Media renaming {} - OpenListSync"
 media_notify_task_name: "Task: {}"
 media_notify_engine: "OpenList: {}"
 media_notify_path: "Media path: {}"
+api_key_unknown_action: Invalid API key scope or action
+api_key_enable_first: Enable this API key before resetting it
+api_key_invalid: Invalid or unauthorized API key
+user_name_exists: Username is already in use
+invalid_username: Enter a username of 1 to 64 visible characters
 media_notify_status: "Status: {}"
 media_notify_counts: "{} rename items: {} succeeded, {} skipped, and {} failed."
 media_notify_duration: "Duration: {}"
@@ -101,3 +126,35 @@ hms: "{} hours {} minutes {} seconds"
 task_end_msg_error: "Failed due to: {}"
 notify_error: "Failed to send notification due to: {}"
 notify_test_msg: This is an OpenListSync test message sent by yourself. When you see this message, your configuration is correct and available.
+link_job_missing: A source or target job does not exist
+link_cycle: Job links cannot contain a cycle
+link_select_jobs: Select a source job and at least one target job
+link_invalid_condition: Invalid job-link condition
+link_invalid_delay: Delay must be a non-negative integer
+link_invalid_action: Unknown job-link action
+link_target_disabled: Target job is disabled
+link_updating: Target job is busy; skipped
+link_start_failed: Target job did not start
+link_interrupted: Launch interrupted; not replayed
+android_shell_local_only: This action is available only from the authenticated local shell page.
+android_shell_nav_label: OpenListSync views
+android_shell_tab_logs: Logs
+android_shell_tab_web: Web
+android_shell_log_title: OpenListSync Logs
+android_shell_web_title: OpenListSync Web
+android_shell_clear: Clear
+android_shell_reset_password: Reset Password
+android_shell_confirm_reset: Reset the administrator password? The new password will be shown only here.
+android_shell_resetting_password: Resetting...
+android_shell_password_label: "New password ({userName})"
+android_shell_password_copy_hint: Tap the password or Copy to copy
+android_shell_copy: Copy
+android_shell_copied: Copied
+android_shell_copy_failed: Copy failed, long-press to copy manually
+android_shell_close: Close
+android_shell_reset_failed: "Password reset failed: {error}"
+android_shell_reset_unavailable: Password reset is temporarily unavailable.
+aliyun_rapid_upload_threshold_invalid: Enter a whole number from 0 to 2147483647 and select KB, MB or GB.
+cache_days_invalid: Directory cache days must be a whole number between -1 and 2147483647.
+picker_invalid_directory_name: Invalid directory name.
+android_shell_password_reset_log: Android shell reset the password for {userName}.

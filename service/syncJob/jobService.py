@@ -2,7 +2,9 @@
 @Author：dr34m
 @Date  ：2024/7/9 17:17 
 """
+import json
 import logging
+import threading
 
 from common.LNG import G
 from mapper import jobMapper
@@ -10,6 +12,7 @@ from service.syncJob import jobClient
 
 # 作业客户端列表，key为jobId,value为jobClient
 jobClientList = {}
+_clientRegistryLock = threading.RLock()
 MAX_SQLITE_INTEGER = 9223372036854775807
 
 
@@ -36,6 +39,7 @@ def initJob():
     用于启动后寻找任务，修改异常终止状态，启动启用的任务
     :return:
     """
+    from service.syncJob import jobLinks
     logger = logging.getLogger()
     jobMapper.updateJobTaskStatusByStatus()
     jobList = jobMapper.getJobList()
@@ -46,6 +50,7 @@ def initJob():
         except Exception as e:
             logger.error(f"添加任务过程中报错")
             logger.exception(e)
+    jobLinks.startScheduler()
 
 
 def getJobClientById(jobId):
@@ -55,13 +60,10 @@ def getJobClientById(jobId):
     :return:
     """
     jobId = int(jobId)
-    global jobClientList
-    if jobId in jobClientList:
+    with _clientRegistryLock:
+        if jobId not in jobClientList:
+            jobClientList[jobId] = jobClient.JobClient(jobMapper.getJobById(jobId))
         return jobClientList[jobId]
-    job = jobMapper.getJobById(jobId)
-    client = jobClient.JobClient(job)
-    jobClientList[jobId] = client
-    return client
 
 
 def cleanJobInput(job):
@@ -98,6 +100,19 @@ def cleanJobInput(job):
     except Exception:
         # 解析失败时交由后续校验抛错
         pass
+    # sourceMode 兼容旧作业默认值，只允许整数 0/1（或清理空格后的对应字符串）。
+    job.setdefault('sourceMode', 0)
+    sourceMode = job['sourceMode']
+    if isinstance(sourceMode, bool):
+        raise Exception('sourceMode must be 0 or 1')
+    if isinstance(sourceMode, str):
+        sourceMode = sourceMode.strip()
+        if sourceMode not in ('0', '1'):
+            raise Exception('sourceMode must be 0 or 1')
+        sourceMode = int(sourceMode)
+    elif type(sourceMode) is not int or sourceMode not in (0, 1):
+        raise Exception('sourceMode must be 0 or 1')
+    job['sourceMode'] = sourceMode
     # 统一补齐缺失的 cron 相关字段，避免 SQL 命名绑定缺失
     for k in ['year', 'month', 'day', 'week', 'day_of_week', 'hour', 'minute', 'second', 'start_date', 'end_date']:
         if k not in job:
@@ -140,7 +155,8 @@ def addJobClient(job, isInit=False):
     cleanJobInput(job)
     client = jobClient.JobClient(job, isInit)
     global jobClientList
-    jobClientList[int(client.jobId)] = client
+    with _clientRegistryLock:
+        jobClientList[int(client.jobId)] = client
 
 
 def editJobClient(job):
@@ -160,14 +176,25 @@ def editJobClient(job):
     jobId = int(job['id'])
     cleanJobInput(job)
     client = getJobClientById(jobId)
-    if client.job['enable'] == 1 and client.job['isCron'] != 2:
-        raise Exception(G('disable_then_edit'))
-    client.stopJob(remove=True)
-    global jobClientList
-    del jobClientList[jobId]
-    client = jobClient.JobClient(job)
-    jobMapper.updateJob(job)
-    jobClientList[jobId] = client
+    # A running task owns the lock until its results and snapshot are finalised.
+    if not client.runLock.acquire(False):
+        raise Exception(G('job_running'))
+    newClient = None
+    try:
+        global jobClientList
+        # Build the replacement before publishing the database change so a
+        # scheduler/config failure leaves the old idle client usable.
+        newClient = jobClient.JobClient(job, runLock=client.runLock)
+        try:
+            jobMapper.updateJob(job)
+        except Exception:
+            newClient.stopJob(remove=True)
+            raise
+        client.stopJob(remove=True)
+        with _clientRegistryLock:
+            jobClientList[jobId] = newClient
+    finally:
+        client.runLock.release()
 
 
 def doAllJobManual():
@@ -196,6 +223,22 @@ def doJobManual(jobId):
     client.doManual()
 
 
+def retryFiles(taskId, itemId=None):
+    """Start a silent retry run for one or all failed file rows."""
+    sourceTask = jobMapper.getJobTaskById(taskId)
+    if sourceTask.get('status', 0) <= 1:
+        raise Exception('Cannot retry items while the source task is still running.')
+    items = jobMapper.getFailedJobTaskItems(taskId, itemId)
+    if itemId is not None and not items:
+        raise Exception('The selected item is not an eligible failed file.')
+    if not items:
+        return {'id': None, 'count': 0}
+    client = getJobClientById(sourceTask['jobId'])
+    if client.job.get('enable') != 1:
+        raise Exception(G('disabled_job_cannot_run'))
+    return client.retryFiles(items)
+
+
 def removeJobClient(jobId):
     """
     删除作业
@@ -204,10 +247,16 @@ def removeJobClient(jobId):
     """
     jobId = int(jobId)
     client = getJobClientById(jobId)
-    client.stopJob(remove=True)
-    jobMapper.deleteJob(jobId)
-    global jobClientList
-    del jobClientList[jobId]
+    if not client.runLock.acquire(False):
+        raise Exception(G('job_running'))
+    try:
+        client.stopJob(remove=True)
+        jobMapper.deleteJob(jobId)
+        global jobClientList
+        with _clientRegistryLock:
+            del jobClientList[jobId]
+    finally:
+        client.runLock.release()
 
 
 def continueJob(jobId):
@@ -230,6 +279,22 @@ def pauseJob(jobId):
     client.stopJob()
 
 
+def setScheduledJobsEnabled(enabled):
+    changed = 0
+    failed = []
+    for job in jobMapper.getJobList():
+        if job['isCron'] == 2 or bool(job['enable']) == enabled:
+            continue
+        try:
+            (continueJob if enabled else pauseJob)(job['id'])
+        except Exception:
+            failed.append(job['id'])
+            logging.getLogger().exception('Could not change scheduled job %s', job['id'])
+        else:
+            changed += 1
+    return {'changed': changed, 'failed': failed}
+
+
 def abortJob(jobId):
     """
     中止作业
@@ -250,10 +315,53 @@ def getJobList(req):
     :return:
     """
     res = jobMapper.getJobList(req)
-    data_list = res.pop('list')
-    res['jobList'] = data_list
-    res['dataList'] = data_list
-    return res
+    if isinstance(res, dict):
+        data_list = res.get('list', res.get('dataList', []))
+    else:
+        data_list = res
+
+    latestTasks = {
+        task['jobId']: task for task in jobMapper.getLatestJobTaskList(
+            [job['id'] for job in data_list]
+        )
+    }
+    for job in data_list:
+        task = latestTasks.get(job['id'])
+        if task is None:
+            job['lastTask'] = None
+            continue
+        taskNum = {}
+        if task.get('taskNum'):
+            try:
+                parsed = json.loads(task['taskNum'])
+                if isinstance(parsed, dict):
+                    taskNum = parsed
+            except (TypeError, ValueError):
+                pass
+        job['lastTask'] = {
+            'id': task.get('id'),
+            'jobId': task.get('jobId'),
+            'status': task.get('status'),
+            'runTime': task.get('runTime'),
+            'createTime': task.get('createTime'),
+            'errMsg': task.get('errMsg'),
+            'allNum': taskNum.get('allNum', task.get('itemAllNum') or 0),
+            'successNum': taskNum.get('successNum', task.get('itemSuccessNum') or 0),
+            'failNum': taskNum.get('failNum', task.get('itemFailNum') or 0),
+            'otherNum': taskNum.get('otherNum', task.get('itemOtherNum') or 0),
+            'duration': taskNum.get('duration'),
+            'endTime': taskNum.get('endTime'),
+            'successFileNum': task.get('successFileNum') or 0,
+            'successFileSize': task.get('successFileSize') or 0,
+            'failFileSize': task.get('failFileSize') or 0,
+        }
+
+    if isinstance(res, dict):
+        res.pop('list', None)
+        res['jobList'] = data_list
+        res['dataList'] = data_list
+        return res
+    return {'jobList': data_list, 'dataList': data_list}
 
 
 def getJobCurrent(jobId, status=None):

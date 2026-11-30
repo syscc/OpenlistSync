@@ -696,6 +696,7 @@ def _openlist_path_exists(openlist_id, path, refresh=False):
     if not path or path == '/':
         return True
     try:
+        openlistMapper.getExternalOpenlistById(openlist_id)
         client = openlistService.getClientById(openlist_id)
         if refresh:
             parent = _parent_openlist_path(path)
@@ -1175,7 +1176,7 @@ def startRunTask(req):
     request_lang = req.get('__lang')
     config = _normalize_config(req.get('config') or getConfig())
     openlist_id = _selected_openlist_id(req, config)
-    openlist = openlistMapper.getOpenlistById(openlist_id)
+    openlist = openlistMapper.getExternalOpenlistById(openlist_id)
     preview_items = _preview_items_from_req(req)
     task_req = _task_request(req, config)
     task_req['openlistId'] = openlist_id
@@ -1338,7 +1339,10 @@ def _send_task_notify(task, status=None, err_msg=''):
     if err_msg:
         content += "\n" + G('media_notify_error').format(err_msg)
     logger = logging.getLogger()
+    has_failure = status in (3, 5, 6) or _to_int(task.get('failNum'), 0, 0) > 0
     for notify in notify_list:
+        if notify.get('onlyFailed') and not has_failure:
+            continue
         try:
             notifyService.sendNotify(notify, title, content, False)
         except Exception as exc:
@@ -1485,6 +1489,7 @@ def updateConfig(req):
 
 
 def _build_runner_config(config, openlist):
+    openlistMapper.requireExternal(openlist)
     proxy_server = configService.getProxyServer()
     rules = []
     for rule in config['rules']:
@@ -1551,6 +1556,7 @@ def browsePath(req):
     openlist_id = _selected_openlist_id(req, config)
     path = normalize_openlist_path(str(req.get('path') or '/'))
     refresh = _to_bool(req.get('refresh'), False)
+    openlistMapper.getExternalOpenlistById(openlist_id)
     client = openlistService.getClientById(openlist_id)
     data = client.post('/api/fs/list', data={
         'path': path,

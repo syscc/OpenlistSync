@@ -1,8 +1,14 @@
 import hashlib
+import hmac
 import os
-import random
+import secrets
 import string
 from datetime import datetime
+
+
+PASSWD_SCHEME = 'pbkdf2_sha256'
+PASSWD_ITERATIONS = 120000
+PASSWD_MAX_ITERATIONS = 1000000
 
 
 def generatePasswd(length=8):
@@ -12,7 +18,7 @@ def generatePasswd(length=8):
     :return:
     """
     characters = string.ascii_letters + string.digits
-    return ''.join(random.choices(characters, k=length))
+    return ''.join(secrets.choice(characters) for _ in range(length))
 
 
 def convertSeconds(seconds):
@@ -38,18 +44,61 @@ def convertBytes(val):
     return f"{val / (1024 ** (i - 1)):.2f} {unitList[i - 1]}"
 
 
-def passwd2md5(passwd):
-    """
-    密码加密（不可解密）
-    :param passwd: 密码字符串
-    :return: md5字符串
-    """
+def legacyPasswdHash(passwd):
+    """Return the legacy MD5 + configured pepper digest for migration checks only."""
     from common.config import getConfig
-    cfg = getConfig()
-    passwd_str = cfg['server']['passwdStr']
-    hl = hashlib.md5()
-    hl.update((passwd + passwd_str).encode(encoding='utf-8'))
-    return hl.hexdigest()
+    passwd_str = getConfig()['server']['passwdStr']
+    return hashlib.md5((passwd + passwd_str).encode('utf-8')).hexdigest()
+
+
+def hashPasswd(passwd, iterations=PASSWD_ITERATIONS):
+    """Hash a password as pbkdf2_sha256$iterations$salt$digest."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac('sha256', passwd.encode('utf-8'), bytes.fromhex(salt), iterations).hex()
+    return f"{PASSWD_SCHEME}${iterations}${salt}${digest}"
+
+
+def verifyPasswd(passwd, stored):
+    """Verify PBKDF2 hashes and legacy MD5 digests without timing-sensitive equality."""
+    if not stored or passwd is None:
+        return False
+    if stored.startswith(PASSWD_SCHEME + '$'):
+        try:
+            _, iterations, salt, digest = stored.split('$', 3)
+            iterations = int(iterations)
+            if (iterations <= 0 or iterations > PASSWD_MAX_ITERATIONS
+                    or len(salt) != 32 or len(digest) != 64):
+                return False
+            actual = hashlib.pbkdf2_hmac('sha256', passwd.encode('utf-8'), bytes.fromhex(salt), iterations).hex()
+        except (ValueError, TypeError):
+            return False
+        return hmac.compare_digest(actual, digest)
+    try:
+        return hmac.compare_digest(legacyPasswdHash(passwd), stored)
+    except (TypeError, AttributeError):
+        return False
+
+
+def sessionVersion(user):
+    """A separate, keyed tag revokes signed sessions without exposing the password hash."""
+    from common.config import getConfig
+    key = getConfig()['server']['passwdStr'].encode('utf-8')
+    message = f"session:{user['id']}:{user.get('sessionEpoch', 0)}:{user['passwd']}".encode('utf-8')
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def passwdNeedsRehash(stored):
+    if not stored or not stored.startswith(PASSWD_SCHEME + '$'):
+        return True
+    try:
+        return int(stored.split('$', 3)[1]) < PASSWD_ITERATIONS
+    except (ValueError, IndexError):
+        return True
+
+
+def passwd2md5(passwd):
+    """Compatibility alias for callers that historically requested the password hash."""
+    return hashPasswd(passwd)
 
 
 def stampToTime(stamp):

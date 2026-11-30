@@ -1,0 +1,6 @@
+# Optional add-on to requirements.txt: crypt mounts, SMB and SFTP, respectively.
+# Install separately so the wheel-only policy does not change the base installation.
+--only-binary :all:
+cryptography>=43,<50
+smbprotocol>=1.15,<2
+paramiko>=3.5,<5

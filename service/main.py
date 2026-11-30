@@ -23,7 +23,9 @@ warnings.filterwarnings('ignore', message='.*character detection dependency.*')
 _app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _app_dir not in sys.path:
     sys.path.insert(0, _app_dir)
-os.chdir(_app_dir)
+from common.androidPaths import prepare_android_data_root
+_data_root = prepare_android_data_root(_app_dir)
+os.chdir(_data_root)
 os.makedirs('data', exist_ok=True)
 os.makedirs('data/log', exist_ok=True)
 
@@ -103,18 +105,7 @@ class _StdoutCapture:
 # 2. 上面路径的硬编码形式（包名 com.github.openlistsync），jnius 不可用时兜底
 # 3. 应用内部 cwd（始终可写，但需 root 才能查看）
 _file_fp = None
-_log_paths = []
-try:
-    from jnius import autoclass
-    _ctx = (getattr(autoclass('org.kivy.android.PythonActivity'), 'mActivity', None)
-            or getattr(autoclass('org.kivy.android.PythonService'), 'mService', None))
-    _d = _ctx.getExternalFilesDir(None) if _ctx is not None else None
-    if _d is not None:
-        _log_paths.append(os.path.join(str(_d.getAbsolutePath()), 'openlistsync_debug.log'))
-except Exception:
-    pass
-_log_paths.append('/storage/emulated/0/Android/data/com.github.openlistsync/files/openlistsync_debug.log')
-_log_paths.append(os.path.join(os.getcwd(), 'debug.log'))
+_log_paths = [os.path.join(_data_root, 'data', 'log', 'openlistsync_debug.log')]
 for _log_path in _log_paths:
     try:
         _file_fp = open(_log_path, 'a', buffering=1)
@@ -186,6 +177,12 @@ from tornado.web import Application, RequestHandler
 from common.config import getConfig
 from common.httpApp import make_app
 from service.system import onStart
+from service.system.androidShell import (
+    LocalPasswordResetHandler, ShellAuthHandler, ShellAuthManager, ShellChallengeHandler,
+    SHELL_TOKEN_FILENAME, apply_shell_security_headers, is_loopback_host,
+    is_loopback_ip, listen_shell_app, render_log_page_html, safe_log_request,
+    SHELL_COOKIE_NAME, UNAUTH_PLACEHOLDER_HTML,
+)
 
 
 # ======================================================================
@@ -263,7 +260,7 @@ button { letter-spacing: 0; }
   font-size: 13px;
   flex: 1;
 }
-#bar button {
+#bar button, #resetResult button {
   flex-shrink: 0;
   background: #3a3a3a;
   color: #d4d4d4;
@@ -282,6 +279,9 @@ button { letter-spacing: 0; }
   flex-shrink: 0;
 }
 #status.offline { background: #f44747; }
+#resetResult { padding: 8px 12px; font-family: system-ui, sans-serif; background: #252526; }
+#resetResult:not([hidden]) { display: grid; gap: 6px; }
+#resetValue { width: 100%; font: inherit; padding: 4px; }
 #log {
   flex: 1;
   min-height: 0;
@@ -325,7 +325,14 @@ button { letter-spacing: 0; }
   <div id="bar">
     <span id="status"></span>
     <span class="title">OpenListSync 运行日志</span>
+    <button id="btnResetPassword" type="button">重置密码</button>
     <button type="button" id="btnClear">清空</button>
+  </div>
+  <div id="resetResult" hidden>
+    <label for="resetValue" id="resetLabel"></label>
+    <input id="resetValue" readonly autocomplete="off" spellcheck="false">
+    <div><button type="button" id="copyPassword"></button> <button type="button" id="closeResult"></button></div>
+    <span id="copyStatus" role="status"></span>
   </div>
   <div id="log"></div>
 </section>
@@ -333,6 +340,8 @@ button { letter-spacing: 0; }
   <iframe id="businessFrame" title="OpenListSync 网页" data-src="http://127.0.0.1:__BUSINESS_PORT__/"></iframe>
 </section>
 <script>
+var SHELL_I18N = /*__SHELL_I18N__*/null;
+var SHELL_RESET_TOKEN = /*__SHELL_TOKEN__*/"";
 var lastSeq = 0;
 var logEl = document.getElementById('log');
 var statusEl = document.getElementById('status');
@@ -341,9 +350,47 @@ var tabWeb = document.getElementById('tabWeb');
 var viewLogs = document.getElementById('viewLogs');
 var viewWeb = document.getElementById('viewWeb');
 var businessFrame = document.getElementById('businessFrame');
+var resetButton = document.getElementById('btnResetPassword');
+var resultBox = document.getElementById('resetResult');
+var resultValue = document.getElementById('resetValue');
+var copyStatus = document.getElementById('copyStatus');
+var copyButton = document.getElementById('copyPassword');
+var resetGeneration = 0;
+document.getElementById('tabs').setAttribute('aria-label', SHELL_I18N.navLabel);
+tabLogs.textContent = SHELL_I18N.tabLogs;
+tabWeb.textContent = SHELL_I18N.tabWeb;
+businessFrame.title = SHELL_I18N.webTitle;
+document.querySelector('#bar .title').textContent = SHELL_I18N.logTitle;
+document.getElementById('btnClear').textContent = SHELL_I18N.clear;
+resetButton.textContent = SHELL_I18N.resetPassword;
+copyButton.textContent = SHELL_I18N.copy;
+document.getElementById('closeResult').textContent = SHELL_I18N.close;
+
+function clearResetResult() {
+  ++resetGeneration;
+  resultBox.hidden = true;
+  resultValue.value = '';
+  copyStatus.textContent = '';
+}
+function copyResetValue() {
+  if (!resultValue.value) return;
+  resultValue.select();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(resultValue.value).then(function() {
+      copyStatus.textContent = SHELL_I18N.copied;
+    }).catch(function() { copyStatus.textContent = SHELL_I18N.copyFailed; });
+  } else {
+    try { copyStatus.textContent = document.execCommand('copy') ? SHELL_I18N.copied : SHELL_I18N.copyFailed; }
+    catch (error) { copyStatus.textContent = SHELL_I18N.copyFailed; }
+  }
+}
+resultValue.onclick = copyButton.onclick = copyResetValue;
+document.getElementById('closeResult').onclick = clearResetResult;
+window.addEventListener('pagehide', clearResetResult);
 
 function selectView(name) {
   var showWeb = name === 'web';
+  if (showWeb) clearResetResult();
   tabLogs.classList.toggle('active', !showWeb);
   tabWeb.classList.toggle('active', showWeb);
   tabLogs.setAttribute('aria-selected', String(!showWeb));
@@ -362,6 +409,37 @@ tabWeb.onclick = function() { selectView('web'); };
 
 document.getElementById('btnClear').onclick = function() {
   logEl.innerHTML = '';
+};
+
+resetButton.onclick = function() {
+  if (resetButton.disabled || !window.confirm(SHELL_I18N.confirmReset)) return;
+  clearResetResult();
+  var generation = resetGeneration;
+  resetButton.disabled = true;
+  resetButton.textContent = SHELL_I18N.resettingPassword;
+  fetch('/__reset_password__', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'X-TaoSync-Local': '1',
+      'X-TaoSync-Shell-Token': SHELL_RESET_TOKEN
+    }
+  }).then(function(response) {
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }).then(function(result) {
+    if (!result.ok || !result.password) throw new Error('reset failed');
+    if (generation !== resetGeneration) return;
+    document.getElementById('resetLabel').textContent = SHELL_I18N.passwordLabel.replace('{userName}', function() { return result.userName; });
+    resultValue.value = result.password;
+    copyStatus.textContent = SHELL_I18N.copyHint;
+    resultBox.hidden = false;
+  }).catch(function() {
+    if (generation === resetGeneration) window.alert(SHELL_I18N.resetUnavailable);
+  }).finally(function() {
+    resetButton.disabled = false;
+    resetButton.textContent = SHELL_I18N.resetPassword;
+  });
 };
 
 function nearBottom() {
@@ -425,13 +503,37 @@ poll();
 
 
 class LogIndexHandler(RequestHandler):
+    def set_default_headers(self):
+        apply_shell_security_headers(self)
+
     def get(self):
         self.set_header('Content-Type', 'text/html; charset=utf-8')
-        self.write(_LOG_PAGE_HTML.replace('__BUSINESS_PORT__', str(BUSINESS_PORT)))
+        shell_auth = self.settings.get('shell_auth')
+        csrf_token = None
+        if (shell_auth is not None and is_loopback_ip(self.request.remote_ip)
+                and is_loopback_host(self.request.host)):
+            csrf_token = shell_auth.get_csrf_token(self.get_cookie(SHELL_COOKIE_NAME))
+        if not csrf_token:
+            self.write(UNAUTH_PLACEHOLDER_HTML)
+            return
+        self.write(render_log_page_html(_LOG_PAGE_HTML,
+                                        self.request.headers.get('Accept-Language'), csrf_token,
+                                        business_port=BUSINESS_PORT))
 
 
 class LogDataHandler(RequestHandler):
+    def set_default_headers(self):
+        apply_shell_security_headers(self)
+
     def get(self):
+        shell_auth = self.settings.get('shell_auth')
+        if (shell_auth is None or not is_loopback_ip(self.request.remote_ip)
+                or not is_loopback_host(self.request.host)
+                or not shell_auth.has_valid_session(self.get_cookie(SHELL_COOKIE_NAME))):
+            self.set_status(403)
+            self.set_header('Content-Type', 'application/json; charset=utf-8')
+            self.write({'entries': [], 'last_seq': 0})
+            return
         since = int(self.get_argument('since', 0))
         with _log_lock:
             entries = [e for e in _log_entries if e['seq'] > since]
@@ -445,12 +547,14 @@ LOG_PORT = 8024
 BUSINESS_PORT = 8023
 
 
-def make_log_app():
-    # 8024：仅日记页（127.0.0.1）。/ 渲染日记页，/__log__ 提供日志数据
+def make_log_app(shell_auth):
     return Application([
+        (r"/__shell_challenge__", ShellChallengeHandler),
+        (r"/__shell_auth__", ShellAuthHandler),
         (r"/__log__", LogDataHandler),
+        (r"/__reset_password__", LocalPasswordResetHandler),
         (r"/", LogIndexHandler),
-    ])
+    ], shell_auth=shell_auth, log_function=safe_log_request)
 
 
 async def main():
@@ -469,8 +573,17 @@ async def main():
     _file_log('INFO', f'业务服务已启动: http://0.0.0.0:{port}/')
 
     # 8024 日记页仅绑定 127.0.0.1，仅供本机 WebView 访问，不对外暴露
-    log_app = make_log_app()
-    log_app.listen(LOG_PORT, address='127.0.0.1')
+    token_path = os.path.join(_data_root, 'data', SHELL_TOKEN_FILENAME)
+    log_app = make_log_app(None)
+    _, bound_port = listen_shell_app(log_app, LOG_PORT)
+    if bound_port != LOG_PORT:
+        raise RuntimeError('Android shell listener bound an unexpected port')
+    if os.path.lexists(token_path):
+        if os.path.islink(token_path) or not os.path.isfile(token_path):
+            raise RuntimeError('Invalid private shell-token entry')
+        os.remove(token_path)
+    shell_auth = ShellAuthManager.create_with_token_file(token_path)
+    log_app.settings['shell_auth'] = shell_auth
     _file_log('INFO', f'日记页已启动: http://127.0.0.1:{LOG_PORT}/')
 
     logger = logging.getLogger()

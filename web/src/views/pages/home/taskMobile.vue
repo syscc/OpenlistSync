@@ -9,6 +9,8 @@ import taskStatus from "@/utils/taskStatus";
 import { parseTime } from "@/utils/utils";
 import menuRefresh from "./components/menuRefresh.vue";
 import taskCurrent from "./components/taskCurrent.vue";
+import taskHistoryStats from "./components/taskHistoryStats.vue";
+import JobLinks from "./components/jobLinks.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -115,12 +117,13 @@ const currentChange = (value) => {
     <div class="mobile-page-header">
       <div class="header-actions">
         <el-button :icon="ArrowLeft" circle @click="goback" :aria-label="$t('common.back')" />
+        <JobLinks size="small" />
         <el-button type="primary" :icon="CirclePlay" size="small" :loading="runLoading" @click="runJob">
           {{ $t("home.manualRun") }}
         </el-button>
       </div>
       <div class="header-copy">
-        <h1>{{ $t("task.jobDetail") }}</h1>
+        <h1>{{ $t("task.jobDetail") }} · #{{ params.id }}</h1>
         <span>{{ $t("task.mobileTaskCount", { count: taskData.count }) }}</span>
       </div>
       <menuRefresh :loading="loading" :auto-refresh="false" :need-show="1" @get-data="getTaskList" />
@@ -175,6 +178,8 @@ const currentChange = (value) => {
             <strong>{{ item.otherNum }}</strong>
           </div>
         </div>
+
+        <taskHistoryStats v-if="item.status > 1 && item.fileStats" class="mobile-history-stats" :task="item" />
 
         <div v-if="item.status == 6 && item.errMsg" class="error-reason">
           <span>{{ $t("common.reason") }}</span>

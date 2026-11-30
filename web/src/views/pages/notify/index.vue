@@ -1,13 +1,17 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
+import { useMediaQuery } from "@vueuse/core";
 import { delNotify, getNotifyList, postAddNotify, putEditNotify, putEnableNotify } from "@/api/notify";
-import notifyMethod, { notifyMethodKeys } from "@/utils/notifyMethod";
+import { notifyMethodKeys } from "@/utils/notifyMethod";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useI18n } from "vue-i18n";
 import { BellRing, FlaskConical, Pencil, Plus, Power, PowerOff, Trash2 } from "@lucide/vue";
 
 const { t } = useI18n();
-const notifyMethodLength = notifyMethodKeys.length;
+const methodKeys = [...notifyMethodKeys, ...["advancedCustom", "bark", "pushPlus", "pushDeer"].map((name) => `notify.methods.${name}`)];
+const methodLabel = (method) => methodKeys[method] ? t(methodKeys[method]) : "--";
+const isMobile = useMediaQuery("(max-width: 768px)");
+const showRequestFields = ref(false);
 const dataList = ref([]);
 const loading = ref(false);
 const deleteLoading = ref(false);
@@ -19,6 +23,7 @@ const editFlag = ref(false);
 const editShow = ref(false);
 const formRef = ref();
 
+const required = (label) => [{ type: "string", required: true, whitespace: true, message: t(`notify.${label}`), trigger: "blur" }];
 const editRule = computed(() => [
   {
     params: {
@@ -50,6 +55,10 @@ const editRule = computed(() => [
       url: [{ type: "string", required: true, message: t("notify.webhook"), trigger: "blur" }],
     },
   },
+  { params: { url: required("requestUrl") } },
+  { params: { push: required("barkPush") } },
+  { params: { token: required("pushPlusToken") } },
+  { params: { pushkey: required("pushDeerKey") } },
 ]);
 
 const getData = () => {
@@ -65,12 +74,15 @@ const getData = () => {
 
 const addShow = () => {
   editFlag.value = false;
+  showRequestFields.value = false;
   editData.value = {
     enable: 1,
+    onlyFailed: 0,
+    remark: "",
     method: 1,
     params: {
       sendKey: "",
-      notSendNull: false,
+      notSendNull: 0,
     },
   };
   editShow.value = true;
@@ -78,53 +90,34 @@ const addShow = () => {
 
 const editShowDialog = (row) => {
   const nextEditData = JSON.parse(JSON.stringify(row));
-  nextEditData.params = JSON.parse(nextEditData.params);
-  if (!Object.hasOwn(nextEditData.params, "notSendNull")) {
-    nextEditData.params.notSendNull = false;
+  if (typeof nextEditData.params === "string") nextEditData.params = JSON.parse(nextEditData.params);
+  nextEditData.params.notSendNull = Number(nextEditData.params.notSendNull) === 1 ? 1 : 0;
+  nextEditData.onlyFailed = Number(nextEditData.onlyFailed) === 1 ? 1 : 0;
+  nextEditData.remark ??= "";
+  if (nextEditData.method === 5 && nextEditData.params.headers && typeof nextEditData.params.headers === "object") {
+    nextEditData.params.headers = JSON.stringify(nextEditData.params.headers, null, 2);
   }
+  showRequestFields.value = false;
   editData.value = nextEditData;
   editFlag.value = true;
   editShow.value = true;
 };
 
 const methodChange = (val) => {
-  if (val === 0) {
-    editData.value.params = {
-      url: "",
-      method: "POST",
-      contentType: "application/json",
-      needContent: true,
-      titleName: "title",
-      contentName: "content",
-      notSendNull: false,
-    };
-  } else if (val === 1) {
-    editData.value.params = {
-      sendKey: "",
-      notSendNull: false,
-    };
-  } else if (val === 2) {
-    editData.value.params = {
-      url: "",
-      notSendNull: false,
-    };
-  } else if (val === 3) {
-    editData.value.params = {
-      corpid: "",
-      agentid: "",
-      corpsecret: "",
-      touser: "@all",
-      notSendNull: false,
-    };
-  } else if (val === 4) {
-    editData.value.params = {
-      url: "",
-      notSendNull: false,
-    };
-  }
-  setTimeout(() => {
-    formRef.value?.clearValidate();
-  });
+  const defaults = [
+    { url: "", method: "POST", contentType: "application/json", needContent: true, titleName: "title", contentName: "content" },
+    { sendKey: "" },
+    { url: "" },
+    { corpid: "", agentid: "", corpsecret: "", touser: "@all" },
+    { url: "" },
+    { url: "", method: "POST", contentType: "application/json", headers: "", body: '{\n  "title": "$title",\n  "content": "$content"\n}' },
+    { push: "", group: "OpenListSync", sound: "", icon: "", level: "active", url: "", isArchive: 1 },
+    { token: "", topic: "", template: "html", channel: "wechat", webhook: "", callbackUrl: "", to: "" },
+    { pushkey: "", url: "" },
+  ];
+  editData.value.params = { ...defaults[val], notSendNull: 0 };
+  showRequestFields.value = false;
+  nextTick(() => formRef.value?.clearValidate());
 };
 
 const closeShow = () => {
@@ -239,9 +232,12 @@ onMounted(() => {
     <div v-else class="card-box">
       <article class="card-item" v-for="item in dataList" :key="item.id">
         <div class="card-item-top">
-          <el-image :src="`/notify/${item.method}.png`" fit="contain" class="notify-logo" />
+          <el-image v-if="item.method >= 0 && item.method < 5" :src="`/notify/${item.method}.png`" alt="" fit="contain" class="notify-logo" />
+          <BellRing v-else class="notify-logo notify-symbol" aria-hidden="true" />
           <div class="notify-info">
-            <div class="card-item-user">{{ notifyMethod(item.method) }}</div>
+            <div class="card-item-user">{{ item.remark?.trim() || methodLabel(item.method) }}</div>
+            <div v-if="item.remark?.trim()" class="card-item-method">{{ methodLabel(item.method) }}</div>
+            <div v-if="Number(item.onlyFailed) === 1" class="card-item-method">{{ $t("notify.onlyFailed") }}</div>
             <div :class="`card-item-enable enable-${item.enable == 1 ? 'enable' : 'disable'}`">
               {{ item.enable == 1 ? $t("notify.enabled") : $t("notify.disabled") }}
             </div>
@@ -265,14 +261,20 @@ onMounted(() => {
       </button>
     </div>
 
-    <el-dialog :close-on-click-modal="false" top="6vh" v-model="editShow" :title="editFlag ? $t('notify.edit') : $t('notify.add')" width="700px" :append-to-body="true">
-      <el-form :model="editData" :rules="editRule[editData.method]" ref="formRef" v-if="editShow" label-width="110px">
+    <el-dialog :close-on-click-modal="false" top="6vh" v-model="editShow" :title="editFlag ? $t('notify.edit') : $t('notify.add')" width="min(700px, calc(100% - 24px))" :append-to-body="true" destroy-on-close>
+      <el-form :model="editData" :rules="editRule[editData.method]" ref="formRef" v-if="editShow" :label-position="isMobile ? 'top' : 'right'" label-width="auto">
         <el-form-item prop="enable" :label="$t('common.enabled')">
           <el-switch v-model="editData.enable" :active-value="1" :inactive-value="0" />
         </el-form-item>
+        <el-form-item prop="onlyFailed" :label="$t('notify.onlyFailed')">
+          <el-switch v-model="editData.onlyFailed" :active-value="1" :inactive-value="0" />
+        </el-form-item>
+        <el-form-item prop="remark" :label="$t('notify.remark')">
+          <el-input v-model.trim="editData.remark" :placeholder="$t('notify.optional')" clearable />
+        </el-form-item>
         <el-form-item prop="method" :label="$t('notify.method')" class="notify-method-form-item">
           <el-select v-model="editData.method" @change="methodChange" style="width: 100%">
-            <el-option :key="meItem - 1" :value="meItem - 1" :label="notifyMethod(meItem - 1)" v-for="meItem in notifyMethodLength" />
+            <el-option v-for="(key, method) in methodKeys" :key="key" :value="method" :label="$t(key)" />
           </el-select>
           <i18n-t v-if="editData.method == 1" keypath="notify.serverChanTip" tag="div" class="tip-box" scope="global">
             <template #serverChanT>
@@ -302,23 +304,43 @@ onMounted(() => {
             </template>
           </i18n-t>
         </el-form-item>
-        <template v-if="editData.method == 0">
+        <template v-if="editData.method == 0 || editData.method == 5">
           <el-form-item prop="params.url" :label="$t('notify.requestUrl')">
-            <el-input v-model="editData.params.url" :placeholder="$t('notify.requestUrl')" />
+            <el-input v-model="editData.params.url" type="password" show-password :placeholder="$t('notify.requestUrl')" />
           </el-form-item>
           <el-form-item prop="params.method" :label="$t('notify.requestMethod')">
             <el-select v-model="editData.params.method" style="width: 100%">
               <el-option key="POST" value="POST" label="POST" />
               <el-option key="PUT" value="PUT" label="PUT" />
               <el-option key="GET" value="GET" label="GET" />
+              <template v-if="editData.method == 5">
+                <el-option v-for="verb in ['PATCH', 'DELETE', 'HEAD']" :key="verb" :value="verb" :label="verb" />
+              </template>
             </el-select>
           </el-form-item>
-          <el-form-item v-if="editData.params.method != 'GET'" prop="params.contentType" :label="$t('notify.contentType')">
+          <el-form-item v-if="editData.method == 5 || editData.params.method != 'GET'" prop="params.contentType" :label="$t('notify.contentType')">
             <el-select v-model="editData.params.contentType" style="width: 100%">
+              <el-option v-if="editData.method == 5" value="text/plain" label="text/plain" />
               <el-option key="application/json" value="application/json" label="application/json" />
               <el-option key="application/x-www-form-urlencoded" value="application/x-www-form-urlencoded" label="application/x-www-form-urlencoded" />
             </el-select>
           </el-form-item>
+        </template>
+        <template v-if="editData.method == 5">
+          <el-form-item :label="$t('notify.requestDetails')">
+            <el-checkbox v-model="showRequestFields">{{ $t('notify.revealRequest') }}</el-checkbox>
+          </el-form-item>
+          <template v-if="showRequestFields">
+            <el-form-item prop="params.headers" :label="$t('notify.requestHeaders')">
+              <el-input v-model="editData.params.headers" type="textarea" :rows="3" :placeholder="$t('notify.headersPlaceholder')" />
+            </el-form-item>
+            <el-form-item prop="params.body" :label="$t('notify.requestBody')">
+              <el-input v-model="editData.params.body" type="textarea" :rows="5" :placeholder="$t('notify.bodyPlaceholder')" />
+              <span class="tip-box">{{ $t('notify.templateTip') }}</span>
+            </el-form-item>
+          </template>
+        </template>
+        <template v-else-if="editData.method == 0">
           <el-form-item prop="params.titleName" :label="$t('notify.titleName')">
             <el-input v-model="editData.params.titleName" :placeholder="$t('notify.titleName')" />
           </el-form-item>
@@ -334,12 +356,12 @@ onMounted(() => {
         </template>
         <template v-else-if="editData.method == 1">
           <el-form-item prop="params.sendKey" :label="$t('notify.sendKey')">
-            <el-input v-model="editData.params.sendKey" :placeholder="$t('notify.sendKey')" />
+            <el-input v-model="editData.params.sendKey" type="password" show-password :placeholder="$t('notify.sendKey')" />
           </el-form-item>
         </template>
         <template v-else-if="editData.method == 2">
           <el-form-item prop="params.url" :label="$t('notify.webhook')">
-            <el-input v-model="editData.params.url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxxx" />
+            <el-input v-model="editData.params.url" type="password" show-password placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxxx" />
           </el-form-item>
         </template>
         <template v-else-if="editData.method == 3">
@@ -358,7 +380,49 @@ onMounted(() => {
         </template>
         <template v-else-if="editData.method == 4">
           <el-form-item prop="params.url" :label="$t('notify.webhook')">
-            <el-input v-model="editData.params.url" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/xxxxxxxxxx" />
+            <el-input v-model="editData.params.url" type="password" show-password placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/xxxxxxxxxx" />
+          </el-form-item>
+        </template>
+        <template v-else-if="editData.method == 6">
+          <el-form-item prop="params.push" :label="$t('notify.barkPush')">
+            <el-input v-model="editData.params.push" type="password" show-password placeholder="https://api.day.app/device_key" />
+          </el-form-item>
+          <el-form-item v-for="field in ['group', 'sound', 'icon', 'url']" :key="field" :prop="`params.${field}`" :label="$t(`notify.barkFields.${field}`)">
+            <el-input v-model="editData.params[field]" :type="['icon', 'url'].includes(field) ? 'password' : 'text'" :show-password="['icon', 'url'].includes(field)" :placeholder="$t('notify.optional')" />
+          </el-form-item>
+          <el-form-item prop="params.level" :label="$t('notify.barkFields.level')">
+            <el-select v-model="editData.params.level" clearable>
+              <el-option v-for="level in ['passive', 'active', 'timeSensitive', 'critical']" :key="level" :value="level" :label="$t(`notify.barkLevels.${level}`)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item prop="params.isArchive" :label="$t('notify.barkFields.isArchive')">
+            <el-switch v-model="editData.params.isArchive" :active-value="1" :inactive-value="0" />
+          </el-form-item>
+        </template>
+        <template v-else-if="editData.method == 7">
+          <el-form-item prop="params.token" :label="$t('notify.pushPlusToken')">
+            <el-input v-model="editData.params.token" type="password" show-password />
+          </el-form-item>
+          <el-form-item prop="params.template" :label="$t('notify.pushPlusFields.template')">
+            <el-select v-model="editData.params.template">
+              <el-option v-for="value in ['html', 'txt', 'json', 'markdown', 'cloudMonitor', 'jenkins', 'route', 'pay']" :key="value" :value="value" :label="value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item prop="params.channel" :label="$t('notify.pushPlusFields.channel')">
+            <el-select v-model="editData.params.channel">
+              <el-option v-for="channel in ['wechat', 'webhook', 'cp', 'mail', 'sms']" :key="channel" :value="channel" :label="$t(`notify.pushPlusChannels.${channel}`)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-for="field in ['topic', 'webhook', 'callbackUrl', 'to']" :key="field" :prop="`params.${field}`" :label="$t(`notify.pushPlusFields.${field}`)">
+            <el-input v-model="editData.params[field]" :type="field === 'topic' ? 'text' : 'password'" :show-password="field !== 'topic'" :placeholder="$t('notify.optional')" />
+          </el-form-item>
+        </template>
+        <template v-else-if="editData.method == 8">
+          <el-form-item prop="params.pushkey" :label="$t('notify.pushDeerKey')">
+            <el-input v-model="editData.params.pushkey" type="password" show-password />
+          </el-form-item>
+          <el-form-item prop="params.url" :label="$t('notify.pushDeerUrl')">
+            <el-input v-model="editData.params.url" type="password" show-password placeholder="https://api2.pushdeer.com/message/push" />
           </el-form-item>
         </template>
         <el-form-item prop="params.notSendNull" :label="$t('notify.notSendNull')">
@@ -458,7 +522,20 @@ onMounted(() => {
       background: color-mix(in srgb, var(--active-color) 7%, transparent);
     }
 
+    .notify-symbol {
+      box-sizing: border-box;
+      padding: 10px;
+      color: var(--active-color);
+    }
+
+    .card-item-method {
+      margin-top: 3px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
     .notify-info {
+      overflow-wrap: anywhere;
       margin-left: 12px;
       min-width: 0;
     }
@@ -587,10 +664,6 @@ onMounted(() => {
       min-height: 0;
       margin: 0;
       padding: 16px;
-
-      .card-item-top {
-        justify-content: flex-end;
-      }
 
       .notify-info {
         min-width: 0;

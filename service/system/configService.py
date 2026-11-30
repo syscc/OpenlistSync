@@ -2,6 +2,7 @@ import ipaddress
 import json
 import time
 import urllib.parse
+import threading
 
 from mapper import systemConfigMapper
 from media_tools import openlist_media_renamer as mediaRenamer
@@ -12,6 +13,8 @@ PROXY_SERVER_KEY = 'proxy_server'
 TMDB_PROXY_KEY = 'tmdb_proxy'
 PROXY_TEST_URL = 'http://www.google.com/generate_204'
 PROXY_TEST_TIMEOUT = 10
+
+GLOBAL_EXCLUDE_LOCK = threading.RLock()
 
 
 def _default_proxy_server():
@@ -320,7 +323,8 @@ def updateConfig(req):
         update_proxy = True
 
     if update_global_exclude:
-        systemConfigMapper.setConfigValue(GLOBAL_EXCLUDE_KEY, global_exclude)
+        with GLOBAL_EXCLUDE_LOCK:
+            systemConfigMapper.setConfigValue(GLOBAL_EXCLUDE_KEY, global_exclude)
     if update_proxy:
         systemConfigMapper.setConfigValue(
             PROXY_SERVER_KEY,

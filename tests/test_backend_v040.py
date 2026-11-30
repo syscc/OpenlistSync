@@ -1,4 +1,3 @@
-import hashlib
 import json
 import logging
 import os
@@ -10,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from common import LNG, config, locales, sqlInit
+from common import LNG, commonUtils, config, locales, sqlInit
 from common.httpApp import MainIndex, make_app, redact_request_uri, resolve_front_dir
 from data import start as sourceStart
 from media_tools import openlist_media_renamer as mediaRenamer
@@ -22,7 +21,7 @@ from service.system import configService, onStart
 from service.webhook import refreshService, webhookService
 
 
-CURRENT_DB_VERSION = 260729
+CURRENT_DB_VERSION = 260735
 
 
 class TemporaryWorkingDirectory(unittest.TestCase):
@@ -151,16 +150,21 @@ class SourceStartTests(unittest.TestCase):
             write_pid_mock.assert_not_called()
 
     def test_stop_only_targets_services_recorded_by_source_script(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            with mock.patch.object(sourceStart, 'project_root', return_value=base), \
-                    mock.patch.object(sourceStart, 'find_listen_pid_by_port') as find_pid_mock, \
-                    mock.patch.object(sourceStart, 'stop_pid', return_value=False) as stop_pid_mock, \
-                    mock.patch('builtins.print'):
-                sourceStart.stop()
-            find_pid_mock.assert_not_called()
-            self.assertEqual(2, stop_pid_mock.call_count)
-            self.assertTrue(all(call.args[0] is None for call in stop_pid_mock.call_args_list))
+        previous_cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                base = Path(temp_dir)
+                with mock.patch.object(sourceStart, 'project_root', return_value=base), \
+                        mock.patch.object(sourceStart, 'find_listen_pid_by_port') as find_pid_mock, \
+                        mock.patch.object(sourceStart, 'stop_pid', return_value=False) as stop_pid_mock, \
+                        mock.patch('builtins.print'):
+                    sourceStart.stop()
+        finally:
+            # stop() chdirs into the resolved project root; leave the process elsewhere.
+            os.chdir(previous_cwd)
+        find_pid_mock.assert_not_called()
+        self.assertEqual(2, stop_pid_mock.call_count)
+        self.assertTrue(all(call.args[0] is None for call in stop_pid_mock.call_args_list))
 
 
 class DatabaseMigrationTests(TemporaryWorkingDirectory):
@@ -181,8 +185,10 @@ class DatabaseMigrationTests(TemporaryWorkingDirectory):
         self.assertEqual('configured-password', returned_password)
         with sqlite3.connect(db_path) as conn:
             stored = conn.execute("select passwd from user_list where userName='admin'").fetchone()[0]
-            expected = hashlib.md5(b'configured-passwordtest-pepper').hexdigest()
-            self.assertEqual(expected, stored)
+            self.assertTrue(stored.startswith(commonUtils.PASSWD_SCHEME + '$'))
+            self.assertTrue(commonUtils.verifyPasswd('configured-password', stored))
+            self.assertFalse(commonUtils.verifyPasswd('wrong-password', stored))
+            self.assertNotEqual(commonUtils.legacyPasswdHash('configured-password'), stored)
             self.assertEqual(CURRENT_DB_VERSION, conn.execute('select sqlVersion from user_list').fetchone()[0])
             self.assertTrue({'openlistId', 'minFileSize', 'maxFileSize'} <= self._columns(conn, 'job'))
             self.assertIn('openlistTaskId', self._columns(conn, 'job_task_item'))
@@ -282,6 +288,11 @@ class JobFilteringTests(unittest.TestCase):
         task = object.__new__(jobClient.JobTask)
         task.job = {'method': 1, 'minFileSize': 10, 'maxFileSize': 100}
         task.breakFlag = False
+        task.scanFailed = False
+        task.sourceSnapshot = {}
+        task.targetScanMetadata = {}
+        task.openlistClient = mock.Mock()
+        task.pendingTargetDeletes = []
         listings = {
             '/src/': {'small.bin': 5, 'copy.bin': 50},
             '/dst/': {'small.bin': 5, 'copy.bin': 40, 'low.bin': 4, 'delete.bin': 60, 'only/': None},
@@ -295,10 +306,12 @@ class JobFilteringTests(unittest.TestCase):
         task.syncWithHave('/src/', '/dst/', None, '/src/', '/dst/', True)
 
         task.copyFile.assert_called_once_with('/src/', '/dst/', 'copy.bin', 50)
-        self.assertCountEqual(task.delFile.call_args_list, [
-            mock.call('/dst/', 'delete.bin', 60),
-            mock.call('/dst/only/', 'delete.bin', 20),
-            mock.call('/dst/only/nested/', 'delete-too.bin', 30),
+        # Full-sync deletions are deferred until every destination tree has been scanned.
+        task.delFile.assert_not_called()
+        self.assertCountEqual(task.pendingTargetDeletes, [
+            ('/dst/', 'delete.bin', 60),
+            ('/dst/only/', 'delete.bin', 20),
+            ('/dst/only/nested/', 'delete-too.bin', 30),
         ])
 
     def test_scheduler_uses_fifteen_minute_misfire_grace(self):
@@ -307,7 +320,7 @@ class JobFilteringTests(unittest.TestCase):
         client = object.__new__(jobClient.JobClient)
         client.job = {'isCron': 0, 'interval': 5, 'enable': 1}
         client.doJob = mock.Mock()
-        with mock.patch.object(jobClient, 'BackgroundScheduler', return_value=scheduler):
+        with mock.patch.object(jobClient, 'getScheduler', return_value=scheduler):
             client.doByTime()
         self.assertEqual(15 * 60, scheduler.add_job.call_args.kwargs['misfire_grace_time'])
 
@@ -355,7 +368,7 @@ class ApiCompatibilityTests(unittest.TestCase):
     def test_paged_job_responses_include_legacy_and_vue3_list_names(self):
         jobs = [{'id': 1}]
         with mock.patch.object(jobService.jobMapper, 'getJobList', return_value={
-                'list': jobs, 'count': 1}):
+                'list': jobs, 'count': 1}), mock.patch.object(jobService.jobMapper, 'getLatestJobTaskList', return_value=[]):
             result = jobService.getJobList({})
         self.assertEqual(jobs, result['jobList'])
         self.assertIs(result['jobList'], result['dataList'])
@@ -364,7 +377,7 @@ class ApiCompatibilityTests(unittest.TestCase):
             'waitNum': 0, 'runningNum': 0, 'successNum': 1,
             'failNum': 0, 'otherNum': 0, 'allNum': 1})}]
         with mock.patch.object(taskService.jobMapper, 'getJobTaskList', return_value={
-                'list': tasks, 'count': 1}):
+                'list': tasks, 'count': 1}), mock.patch.object(taskService.jobMapper, 'getTaskFileStats', return_value=[]):
             result = taskService.getTaskList({})
         self.assertEqual(tasks, result['taskList'])
         self.assertIs(result['taskList'], result['dataList'])
@@ -1143,6 +1156,7 @@ class MediaSingleFileTests(unittest.TestCase):
             tmdb_client.enabled.return_value = True
             tmdb_client.resolve.return_value = resolved
             with self.subTest(requested_type=requested_type), \
+                    mock.patch.object(configService, 'getProxyServer', return_value={'enabled': False, 'url': ''}), \
                     mock.patch.object(mediaScrapingService.openlistMapper, 'getOpenlistById', return_value=openlist), \
                     mock.patch.object(mediaScrapingService, 'build_client', return_value=client), \
                     mock.patch.object(mediaScrapingService, 'build_tmdb_client', return_value=tmdb_client), \
@@ -1320,6 +1334,7 @@ class NotificationTests(unittest.TestCase):
                 mediaScrapingService, '_prepare_task_preview_items', side_effect=lambda _task_id, req, _config: req), \
                 mock.patch.object(mediaScrapingService, 'runScraping', return_value=result), \
                 mock.patch.object(mediaScrapingService, '_update_run_task', return_value=task), \
+                mock.patch.object(mediaScrapingService, 'getConfig', return_value=mediaScrapingService._default_config()), \
                 mock.patch.object(
                     mediaScrapingService,
                     '_send_task_notify',

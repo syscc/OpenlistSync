@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:native": "npm run build && sh scripts/generate-native-icons.sh",
     "preview": "vite preview",
     "test": "node --test",
     "lint": "eslint .",

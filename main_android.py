@@ -16,31 +16,50 @@ import sys
 import time
 import socket
 import threading
+import hmac
+import json
+from contextlib import closing
+from http.client import HTTPConnection
 import warnings
 
 warnings.filterwarnings('ignore', message='.*character detection dependency.*')
 
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
+from common.androidPaths import SHELL_TOKEN_FILENAME, resolve_android_data_root, shell_proof
+# Only the service publishes the legacy data set and initializes the database.
+_DATA_ROOT = resolve_android_data_root(_APP_DIR)
+_SHELL_TOKEN_PATH = os.path.join(_DATA_ROOT, 'data', SHELL_TOKEN_FILENAME)
+
+
+def _shell_ticket(port, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with open(_SHELL_TOKEN_PATH, 'r', encoding='ascii') as stream:
+                key = stream.read(128).strip()
+            with closing(HTTPConnection('127.0.0.1', port, timeout=1)) as conn:
+                conn.request('GET', '/__shell_challenge__')
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ValueError('shell not ready')
+                data = json.loads(response.read(512))
+            nonce, proof = data['nonce'], data['proof']
+            if (len(nonce) == 48 and nonce.isascii() and proof.isascii() and
+                    hmac.compare_digest(proof, shell_proof(key, 'service', nonce))):
+                return nonce + '.' + shell_proof(key, 'activity', nonce)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        time.sleep(0.1)
+    return ''
+
 # ======================================================================
 # 主进程文件日志（仅诊断用，不显示在页面）
 # ======================================================================
-# 候选日志路径，按优先级尝试：
-# 1. app 专属外部目录 getExternalFilesDir（无需权限、始终可写、用户可见，
-#    路径为 /storage/emulated/0/Android/data/<包名>/files/openlistsync_debug.log）
-# 2. 上面路径的硬编码形式（包名 com.github.openlistsync），jnius 不可用时兜底
-# 3. 应用内部 cwd（始终可写，但需 root 才能查看）
+# 主进程诊断日志只写 Android 应用私有持久目录。
 _file_fp = None
-_log_paths = []
-try:
-    from jnius import autoclass
-    _ctx = (getattr(autoclass('org.kivy.android.PythonActivity'), 'mActivity', None)
-            or getattr(autoclass('org.kivy.android.PythonService'), 'mService', None))
-    _d = _ctx.getExternalFilesDir(None) if _ctx is not None else None
-    if _d is not None:
-        _log_paths.append(os.path.join(str(_d.getAbsolutePath()), 'openlistsync_debug.log'))
-except Exception:
-    pass
-_log_paths.append('/storage/emulated/0/Android/data/com.github.openlistsync/files/openlistsync_debug.log')
-_log_paths.append(os.path.join(os.getcwd(), 'debug.log'))
+_log_paths = [os.path.join(_DATA_ROOT, 'data', 'log', 'openlistsync_debug.log')]
 for _log_path in _log_paths:
     try:
         _file_fp = open(_log_path, 'a', buffering=1)
@@ -173,10 +192,16 @@ def _run():
 
         # 4. WebView 加载日记页（8024 的 / 即日记页）
         try:
-            PythonActivity.loadUrl(LOG_URL)
+            ticket = _shell_ticket(LOG_PORT)
+            if ticket:
+                PythonActivity.loadUrl(
+                    f'{LOG_URL}__shell_auth__?ticket={ticket}')
+            else:
+                _log('ERROR', '未读取到壳页面握手令牌，跳过认证跳转')
+                PythonActivity.loadUrl('about:blank')
             _log('INFO', f'WebView 已加载 {LOG_URL}')
-        except Exception as e:
-            _log('ERROR', f'WebView 跳转失败: {e}')
+        except Exception:
+            _log('ERROR', 'WebView 跳转失败')
 
         # 5. 清空 WebView 历史栈，阻止右滑/后退返回到业务页
         # p4a webview bootstrap 历史栈为 [_load.html(0), /(1)]，bootstrap 加载

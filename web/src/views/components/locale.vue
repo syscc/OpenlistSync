@@ -1,7 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import Cookies from 'js-cookie';
 import { Languages } from '@lucide/vue';
 import { saveLanguage } from '@/api/system';
 import { useAppStore } from '@/store/useAppStore';
@@ -16,7 +15,7 @@ const changeLang = (val) => {
     locale.value = val
     localStorage.setItem('lang', val)
     changeTitle()
-    if (Cookies.get(appStore.cookieName)) {
+    if (appStore.user) {
         saveLanguage(val).catch(() => {})
     }
 }

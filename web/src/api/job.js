@@ -50,6 +50,10 @@ export function openlistPut(data) {
   });
 }
 
+export function openlistUpdateCopyConcurrency(id, copyConcurrency) {
+  return openlistPut({ id, copyConcurrency });
+}
+
 export function openlistDelete(id) {
   return request({
     url: "/openlist",
@@ -66,6 +70,22 @@ export function jobPost(data) {
     method: "post",
     data,
   });
+}
+
+export function jobRetryFiles(taskId, itemId = null) {
+  return jobPost({ action: itemId == null ? "retryAll" : "retryFile", taskId, itemId });
+}
+
+export function getJobLinks(params) {
+  return request({ url: "/job/links", headers: { isMask: false }, method: "get", params });
+}
+
+export function addJobLink(data) {
+  return request({ url: "/job/links", headers: { isMask: false }, method: "post", data });
+}
+
+export function deleteJobLinkData(data) {
+  return request({ url: "/job/links", headers: { isMask: false }, method: "delete", data });
 }
 
 export function jobGetJob(params) {

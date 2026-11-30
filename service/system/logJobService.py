@@ -58,11 +58,13 @@ def startJob():
         logger.info(G('keep_all_task'))
     if logSave > 0 or taskSave > 0:
         logger.info(G('clear_task_start'))
-        startClearScheduler()
+        logClearJob()
+    # Even when both policies are disabled now, a later online edit must take
+    # effect at the next scheduled cleanup, not in the settings request.
+    startClearScheduler()
 
 
 def startClearScheduler():
-    logClearJob()
     scheduler = BackgroundScheduler()
     scheduler.add_job(logClearJob, 'cron', hour=0, minute=0, second=10)
     scheduler.start()
