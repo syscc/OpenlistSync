@@ -56,7 +56,7 @@ macOS arm64 上，CPython 3.9.6（`smbprotocol` 1.16.1）和 3.11.15（1.17.0）
 | Linux StaticX | Debian Bookworm 的 Python 3.11 镜像；amd64/arm64 使用扩展依赖，arm32（arm/v7）使用基础依赖；三个目标均打入 `tzdata` | 此前的 glibc 2.31 结果仅为依赖解析。StaticX 打包设置 `OPENLISTSYNC_STATICX=1` 收集时区资源；包构建成功不等于已验证目标机器上的动态库装载、临时目录权限或运行行为。 |
 | Android APK | arm64-v8a、armeabi-v7a 显式选用 p4a 2024.01.21 的 `cffi`、`cryptography` recipe，目标是本地目录与 crypt，不是桌面扩展版 | recipe 提供的 cryptography 2.8 本身没有 `AESSIV`，crypt 依赖应用层兼容路径；实际驱动按运行时导入检测。未打入 Paramiko 或 smbprotocol，不承诺 SFTP/SMB。未构建 APK、未上机验证。 |
 
-Android 的非 dev 产物（含预发布）要求在 GitHub Actions 配置 `ANDROID_DEBUG_KEYSTORE_BASE64`：应为与既有兼容安装包相同的 debug keystore 的 Base64，别名 `androiddebugkey`，采用 Android 默认 debug 口令。不要提交或输出密钥。CI 在专用临时 Android 用户目录载入它，用 Android SDK 的 `apksigner verify --print-certs` 验证最终 APK 并比对证书 SHA-256 后才收集产物。仅 dev 可不提供 Secret；这时临时签名不保证覆盖升级。固定签名不能让使用其他证书的既有安装包直接覆盖升级。
+Android APK 使用 Buildozer 的 debug 构建。未配置 `ANDROID_DEBUG_KEYSTORE_BASE64` 时，由 Android 构建工具生成本次运行的调试签名；不同构建的证书可能不同。需要支持覆盖安装时，可在 GitHub Actions 配置与已安装 APK 对应的 debug keystore（别名 `androiddebugkey`，采用 Android 默认 debug 口令），不要提交或输出私钥。无论采用哪种方式，CI 都会用 `apksigner verify --print-certs` 验证最终 APK；配置固定密钥时还必须匹配其证书 SHA-256。签名不同的 APK 无法直接覆盖安装；卸载会删除应用私有数据，请先备份。
 
 ## 为什么不复制 Python 3.11 的整份锁
 

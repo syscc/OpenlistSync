@@ -14,19 +14,20 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
 JOBS = WORKFLOW['jobs']
-REQUIRED_JOBS = (
-    'get-version', 'build-frontend', 'build-windows', 'build-darwin',
-    'build-docker', 'merge-docker', 'build-staticx',
-)
-ALL_JOBS = REQUIRED_JOBS + ('build-android',)
+ALL_JOBS = ('get-version', 'build-frontend', 'build-windows', 'build-darwin',
+            'build-docker', 'merge-docker', 'build-staticx', 'build-android')
+PUBLISHED_SHA = '8c65ee372d76d02adebc6d15ca6c19902db50275'
 
 
-def condition(expression, version, results=None):
+def condition(expression, version, results=None, *, apk_only=False, reuse=False, event='push'):
     """Evaluate only the predicates and boolean operators used by these YAML gates."""
-    values = {'needs.get-version.outputs.VERSION': version, 'env.VERSION': version}
+    values = {'needs.get-version.outputs.VERSION': version, 'env.VERSION': version,
+              'github.event_name': event, 'github.ref': 'refs/heads/main'}
     values.update({f'needs.{job}.result': value for job, value in (results or {}).items()})
     text = expression.removeprefix('${{').removesuffix('}}').strip().replace('always()', 'True')
     text = text.replace("!contains(needs.get-version.outputs.VERSION, 'dev')", str('dev' not in version.lower()))
+    for key, value in [('inputs.v040_apk_only', apk_only), ('inputs.reuse_v040_image', reuse)]:
+        text = text.replace('!' + key, str(not value)).replace(key, str(value))
 
     def compare(match):
         name, op, value = match.groups()
@@ -56,92 +57,63 @@ def release_condition(version, results):
 
 def apk_check_enabled(version):
     check = next(step for step in JOBS['create-release']['steps'] if step.get('name') == '检查Android发布产物')
-    return condition(check['if'], version)
+    return condition(check.get('if', 'true'), version)
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_android_result_truth_table(self):
-        self.assertEqual('skipped', android_job_result('v0.4.0'))
-        for version in ('v0.4.1', 'v1.0.0', 'v0.5.0-rc1'):
+        for version in ('v0.4.0', 'v0.4.1', 'v1.0.0', 'v0.5.0-rc1'):
             with self.subTest(version=version):
                 self.assertEqual('success', android_job_result(version))
 
     def test_release_requires_every_required_job_and_expected_android_result(self):
-        for version, android_result in (
-            ('v0.4.0', 'skipped'),
-            ('v0.4.1', 'success'),
-        ):
-            with self.subTest(version=version, case='all successful/expected Android'):
-                results = {job: 'success' for job in ALL_JOBS}
-                results['build-android'] = android_result
-                self.assertTrue(release_condition(version, results))
-
-            for failed_job in REQUIRED_JOBS:
-                with self.subTest(version=version, failed_job=failed_job):
-                    results = {job: 'success' for job in ALL_JOBS}
-                    results['build-android'] = android_result
-                    results[failed_job] = 'failure'
-                    self.assertFalse(release_condition(version, results))
-
-            for skipped_job in REQUIRED_JOBS:
-                with self.subTest(version=version, skipped_job=skipped_job):
-                    results = {job: 'success' for job in ALL_JOBS}
-                    results['build-android'] = android_result
-                    results[skipped_job] = 'skipped'
-                    self.assertFalse(release_condition(version, results))
-
-        # v0.4.0 must not accept an Android artifact-producing success.
         results = {job: 'success' for job in ALL_JOBS}
-        results['build-android'] = 'success'
-        self.assertFalse(release_condition('v0.4.0', results))
-
-        # Non-v0.4.0 versions must not release if Android was skipped or failed.
-        for android_result in ('skipped', 'failure'):
-            with self.subTest(android_result=android_result):
-                results = {job: 'success' for job in ALL_JOBS}
-                results['build-android'] = android_result
-                self.assertFalse(release_condition('v0.4.1', results))
-
-        # Dev versions are excluded even if every job result otherwise qualifies.
-        results = {job: 'success' for job in ALL_JOBS}
+        for version in ('v0.4.0', 'v0.4.1'):
+            self.assertTrue(release_condition(version, results))
+            for job in ALL_JOBS:
+                for result in ('failure', 'skipped', 'cancelled'):
+                    with self.subTest(version=version, job=job, result=result):
+                        self.assertFalse(release_condition(version, {**results, job: result}))
         self.assertFalse(release_condition('v0.4.1-dev', results))
 
     def test_release_dependencies_and_apk_check(self):
         release = JOBS['create-release']
         self.assertEqual(set(release['needs']), set(ALL_JOBS))
-        # Without a status function Actions implicitly adds success() and skips v0.4.0.
-        self.assertIn('always()', release['if'])
-        self.assertFalse(apk_check_enabled('v0.4.0'))
-        for version in ('v0.4.1', 'v1.0.0'):
-            with self.subTest(apk_version=version):
+        check = next(s for s in release['steps'] if s.get('name') == '检查Android发布产物')
+        publish = next(s for s in release['steps'] if 'action-gh-release@' in s.get('uses', ''))
+        self.assertLess(release['steps'].index(check), release['steps'].index(publish))
+        for version in ('v0.4.0', 'v0.4.1', 'v1.0.0'):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
                 self.assertTrue(apk_check_enabled(version))
+                dist = Path(tmp) / 'dist'
+                dist.mkdir()
+                (dist / 'unrelated.apk').touch()
+                env = dict(WORKFLOW['env'], PATH=os.defpath, VERSION=version)
+                for present in (False, True):
+                    if present:
+                        (dist / f'openlistsync-{version}-android-debug.apk').touch()
+                    proc = subprocess.run(['bash', '-e', '-c', check['run']], cwd=tmp, env=env, capture_output=True)
+                    self.assertEqual(proc.returncode == 0, present, proc.stderr)
 
-    def test_android_non_dev_signing_secret_and_apk_signature_gate_remain(self):
+    def test_android_optional_fixed_secret_and_apk_signature_gate_remain(self):
         steps = JOBS['build-android']['steps']
         signing = next(step for step in steps
                        if step.get('name') == '准备Android签名密钥')
-        signing_script = signing['run']
         self.assertEqual(
             '${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}',
             signing['env']['ANDROID_DEBUG_KEYSTORE_BASE64'],
         )
-        self.assertIn('elif [[ "$VERSION" != *dev* ]]; then', signing_script)
-        self.assertIn('ANDROID_DEBUG_KEYSTORE_BASE64', signing_script)
-        self.assertIn('exit 1', signing_script)
-
-        artifact_step = next(step for step in steps
-                             if step.get('name') == '整理Android产物')
-        signature_script = artifact_step['run']
-        self.assertIn('verify --print-certs', signature_script)
-        self.assertIn('EXPECTED_SHA256', signature_script)
-        self.assertIn('证书指纹未通过校验', signature_script)
+        artifact_step = next(step for step in steps if step.get('name') == '整理Android产物')
+        self.assertEqual(artifact_step['env']['EXPECTED_SHA256'],
+                         '${{ steps.' + signing['id'] + '.outputs.cert_sha256 }}')
+        build = next(step for step in steps if step.get('name') == '编译Android Debug APK')
+        self.assertIn('android debug', build['run'])
 
     @unittest.skipUnless(os.name == 'posix', 'workflow version step uses Bash')
     def test_docker_push_keeps_all_version_txt_tags(self):
         script = next(step['run'] for step in JOBS['get-version']['steps']
                       if step.get('id') == 'getVersion')
-        self.assertIn('for version in "${versionList[@]}"', script)
-        self.assertIn('tagList+="-t $DOCKER_USER/$DOCKER_NAME:$version "', script)
+        script = script.replace('${{ inputs.v040_apk_only }}', 'false').replace('${{ inputs.reuse_v040_image }}', 'false')
         self.assertIn('docker buildx imagetools create ${{ env.TAG_LIST }}',
                       next(step['run'] for step in JOBS['merge-docker']['steps']
                            if step.get('name') == '创建清单并推送'))
@@ -150,10 +122,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
             for version in ('v0.4.0', 'v0.4.1'):
                 (Path(tmp) / 'version.txt').write_text(f'{version},latest\n')
                 output.write_text('')
-                env = dict(WORKFLOW['env'], PATH=os.defpath, GITHUB_OUTPUT=str(output))
+                env = dict(WORKFLOW['env'], PATH=os.defpath, GITHUB_OUTPUT=str(output), GITHUB_SHA='dispatch-sha')
                 subprocess.run(['bash', '-eu', '-c', script], cwd=tmp, env=env, check=True)
                 values = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 self.assertEqual(values['VERSION'], version)
+                self.assertEqual(values['SOURCE_SHA'], env['GITHUB_SHA'])
                 self.assertEqual(values['TAG_LIST'].split(),
                                  ['-t', f'syscc/openlistsync:{version}', '-t', 'syscc/openlistsync:latest'])
 
@@ -193,6 +166,77 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     with tarfile.open(archive) as packed:
                         self.assertEqual(packed.getnames(), ['openlistsync'])
                         self.assertEqual(packed.extractfile('openlistsync').read(), payload)
+
+    def test_v040_apk_only_gates_jobs_and_checkout_refs(self):
+        # PyYAML's YAML 1.1 resolver reads the unquoted `on` key as True.
+        dispatch = WORKFLOW.get('on', WORKFLOW.get(True))['workflow_dispatch']['inputs']
+        self.assertIn('v040_apk_only', dispatch)
+        self.assertIn('reuse_v040_image', dispatch)
+        for name in ('v040_apk_only', 'reuse_v040_image'):
+            self.assertEqual(dispatch[name]['type'], 'boolean')
+            self.assertIs(dispatch[name]['default'], False)
+        version_script = next(s['run'] for s in JOBS['get-version']['steps'] if s.get('id') == 'getVersion')
+        source = self._run_version_gate(version_script, 'v0.4.0,latest', 'true', 'false', '8c65ee372d76d02adebc6d15ca6c19902db50275')
+        self.assertEqual(source, PUBLISHED_SHA)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self._run_version_gate(version_script, 'v0.4.0,latest', 'true', 'false', '0' * 40)
+        for vers, apk_only, reuse in (('v0.4.1,latest', 'true', 'false'),
+                                      ('v0.4.0,latest', 'true', 'true')):
+            with self.subTest(vers=vers, apk_only=apk_only, reuse=reuse):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self._run_version_gate(version_script, vers, apk_only, reuse,
+                                           PUBLISHED_SHA)
+
+        results = {job: 'success' for job in ALL_JOBS}
+        for reuse, allowed in ((False, {'get-version', 'build-frontend', 'build-android'}),
+                              (True, {'get-version'})):
+            active = {job for job, cfg in JOBS.items()
+                      if condition(cfg.get('if', 'true'), 'v0.4.0', results, apk_only=True,
+                                   reuse=reuse, event='workflow_dispatch')}
+            self.assertEqual(active, allowed)
+        version_script = next(s['run'] for s in JOBS['get-version']['steps'] if s.get('id') == 'getVersion')
+        self.assertIn(f'PUBLISHED_SHA={PUBLISHED_SHA}', version_script)
+        self.assertIn('test "$GITHUB_EVENT_NAME" = workflow_dispatch', version_script)
+        self.assertIn('test "$GITHUB_REF" = refs/heads/main', version_script)
+        self.assertIn('git rev-parse --verify \'FETCH_HEAD^{commit}\'', version_script)
+        self.assertIn('test "$(git show "$PUBLISHED_SHA:version.txt" | head -n 1)" = \'v0.4.0,latest\'', version_script)
+        self.assertIn("test \"${{ inputs.reuse_v040_image }}\" != 'true'", version_script)
+        self.assertIn("test \"$cuVersion\" = 'v0.4.0'", version_script)
+        self.assertIn('git fetch --no-tags --depth=1 origin refs/tags/v0.4.0', version_script)
+        self.assertIn('echo "SOURCE_SHA=$PUBLISHED_SHA"', version_script)
+        self.assertEqual(JOBS['get-version']['outputs']['SOURCE_SHA'], '${{ steps.getVersion.outputs.SOURCE_SHA }}')
+        for job in ('build-frontend', 'build-android'):
+            checkout = next(s for s in JOBS[job]['steps'] if s.get('uses', '').startswith('actions/checkout@'))
+            self.assertEqual(checkout['with']['ref'], '${{ needs.get-version.outputs.SOURCE_SHA }}')
+            self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertEqual(WORKFLOW['permissions'], {'contents': 'read'})
+        self.assertEqual({job for job, cfg in JOBS.items() if cfg.get('permissions', {}).get('contents') == 'write'},
+                         {'create-release'})
+
+    def _run_version_gate(self, script, version_file, apk_only, reuse, tag_sha):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'version.txt').write_text(version_file + '\n')
+            (root / 'bin').mkdir()
+            (root / 'bin' / 'git').write_text(
+                '#!/bin/sh\ncase "$*" in\n'
+                '"fetch --no-tags --depth=1 origin refs/tags/v0.4.0") echo fetched > fetched ;;\n'
+                '"rev-parse --verify FETCH_HEAD^{commit}") cat tag-sha ;;\n'
+                '"show ' + PUBLISHED_SHA + ':version.txt") echo v0.4.0,latest ;;\n'
+                '*) exit 2 ;;\nesac\n')
+            (root / 'bin' / 'git').chmod(0o700)
+            (root / 'tag-sha').write_text(tag_sha)
+            output = root / 'output'
+            env = dict(WORKFLOW['env'], PATH=str(root / 'bin') + os.pathsep + os.defpath,
+                       GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME='workflow_dispatch',
+                       GITHUB_REF='refs/heads/main', GITHUB_SHA='dispatch-sha')
+            rendered = script.replace('${{ inputs.v040_apk_only }}', apk_only)
+            rendered = rendered.replace('${{ inputs.reuse_v040_image }}', reuse)
+            proc = subprocess.run(['bash', '-eu', '-c', rendered], cwd=root, env=env,
+                                  capture_output=True)
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, rendered, proc.stdout, proc.stderr)
+            return dict(line.split('=', 1) for line in output.read_text().splitlines())['SOURCE_SHA']
 
     def test_recovery_checks_published_source_and_never_pushes_an_image_or_manifest(self):
         reuse, normal = '${{ inputs.reuse_v040_image }}', '${{ !inputs.reuse_v040_image }}'

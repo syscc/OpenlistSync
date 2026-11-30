@@ -10,9 +10,13 @@ on:
         description: '补建 v0.4.0 发行包：只读复用已发布镜像，不推送 Docker 标签'
         type: boolean
         default: false
+      v040_apk_only:
+        description: '仅补建已发布 v0.4.0 Android APK，不创建或修改 Release'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   APP_NAME: openlistsync
@@ -27,6 +31,7 @@ jobs:
       TAG_LIST: ${{ steps.getVersion.outputs.TAG_LIST }}
       VERSION: ${{ steps.getVersion.outputs.VERSION }}
       REUSE_DIGEST: ${{ steps.reuse.outputs.digest }}
+      SOURCE_SHA: ${{ steps.getVersion.outputs.SOURCE_SHA }}
 
     steps:
       - name: 检出仓库代码
@@ -44,6 +49,20 @@ jobs:
           done
           echo "TAG_LIST=$tagList" >> "$GITHUB_OUTPUT"
           echo "VERSION=$cuVersion" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.v040_apk_only }}" = 'true' ]; then
+            set -eu
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REF" = refs/heads/main
+            test "${{ inputs.reuse_v040_image }}" != 'true'
+            test "$cuVersion" = 'v0.4.0'
+            PUBLISHED_SHA=8c65ee372d76d02adebc6d15ca6c19902db50275
+            git fetch --no-tags --depth=1 origin refs/tags/v0.4.0
+            test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$PUBLISHED_SHA"
+            test "$(git show "$PUBLISHED_SHA:version.txt" | head -n 1)" = 'v0.4.0,latest'
+            echo "SOURCE_SHA=$PUBLISHED_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "SOURCE_SHA=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
 
       - id: reuse
         name: 核对已发布镜像的源码
@@ -65,12 +84,16 @@ jobs:
     name: 构建前端
     runs-on: ubuntu-latest
     needs: [ get-version ]
+    if: ${{ !inputs.v040_apk_only || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.reuse_v040_image) }}
     env:
       VERSION: ${{ needs.get-version.outputs.VERSION }}
 
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.get-version.outputs.SOURCE_SHA }}
+          persist-credentials: false
 
       - name: 安装Node.js 22.x
         uses: actions/setup-node@v4
@@ -104,6 +127,7 @@ jobs:
     name: 构建Docker与linux
     runs-on: ubuntu-latest
     needs: [ get-version, build-frontend ]
+    if: ${{ !inputs.v040_apk_only }}
     env:
       VERSION: ${{ needs.get-version.outputs.VERSION }}
     strategy:
@@ -201,6 +225,7 @@ jobs:
     name: 合并Docker镜像
     runs-on: ubuntu-latest
     needs: [get-version, build-docker]
+    if: ${{ !inputs.v040_apk_only }}
     env:
       TAG_LIST: ${{ needs.get-version.outputs.TAG_LIST }}
     steps:
@@ -255,9 +280,9 @@ jobs:
           - windows-11-arm
     runs-on: ${{ matrix.os }}
     needs: [get-version, build-frontend]
+    if: ${{ !inputs.v040_apk_only && !contains(needs.get-version.outputs.VERSION, 'dev') }}
     env:
       VERSION: ${{needs.get-version.outputs.VERSION}}
-    if: ${{ !contains(needs.get-version.outputs.VERSION, 'dev') }}
 
     steps:
       - name: 判断平台
@@ -312,9 +337,9 @@ jobs:
           - macos-15-intel
     runs-on: ${{ matrix.os }}
     needs: [get-version, build-frontend]
+    if: ${{ !inputs.v040_apk_only && !contains(needs.get-version.outputs.VERSION, 'dev') }}
     env:
       VERSION: ${{needs.get-version.outputs.VERSION}}
-    if: ${{ !contains(needs.get-version.outputs.VERSION, 'dev') }}
 
     steps:
       - name: 判断平台
@@ -361,6 +386,7 @@ jobs:
     name: 构建Linux StaticX
     runs-on: ubuntu-latest
     needs: [get-version, build-frontend]
+    if: ${{ !inputs.v040_apk_only }}
     env:
       VERSION: ${{ needs.get-version.outputs.VERSION }}
     strategy:
@@ -447,7 +473,7 @@ jobs:
     name: 构建Android
     runs-on: ubuntu-latest
     needs: [get-version, build-frontend]
-    if: ${{ needs.get-version.outputs.VERSION != 'v0.4.0' }}
+    if: ${{ !inputs.v040_apk_only || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.reuse_v040_image && needs.get-version.outputs.VERSION == 'v0.4.0') }}
     env:
       VERSION: ${{ needs.get-version.outputs.VERSION }}
       BUILDOZER_SPEC: buildozer.spec
@@ -457,6 +483,9 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.get-version.outputs.SOURCE_SHA }}
+          persist-credentials: false
 
       - name: 下载前端
         uses: actions/download-artifact@v4
@@ -550,11 +579,8 @@ jobs:
             printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$key_dir/debug.keystore"
             digest=$(keytool -exportcert -keystore "$key_dir/debug.keystore" -alias androiddebugkey -storepass android | shasum -a 256)
             echo "cert_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" != *dev* ]]; then
-            echo '::error::非 dev 构建必须配置 ANDROID_DEBUG_KEYSTORE_BASE64'
-            exit 1
           else
-            echo '::warning::dev 构建将使用临时签名，不能保证覆盖升级'
+            echo '::notice::未配置固定 debug keystore；APK 将使用 Buildozer/AGP 默认 debug 签名'
           fi
 
       - name: 编译Android Debug APK
@@ -575,12 +601,38 @@ jobs:
           test -x "$apksigner"
           report=$(LC_ALL=C "$apksigner" verify --print-certs "${apks[0]}")
           actual=$(printf '%s\n' "$report" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p')
+          actual_lower=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
+          expected_lower=$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')
           if ! [[ "$actual" =~ ^[[:xdigit:]]{64}$ ]] ||
-             [[ -n "$EXPECTED_SHA256" && "$actual" != "$EXPECTED_SHA256" ]] ||
-             [[ -z "$EXPECTED_SHA256" && "$VERSION" != *dev* ]]; then
+             [[ -n "$EXPECTED_SHA256" && "$actual_lower" != "$expected_lower" ]]; then
             echo '::error::APK 签名证书指纹未通过校验'
             exit 1
           fi
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -x "$aapt"
+          badging=$("$aapt" dump badging "${apks[0]}")
+          package_line=$(grep '^package: ' <<< "$badging")
+          if [[ "$package_line" != "package: name='com.github.openlistsync' "* || "$package_line" != *" versionName='${VERSION#v}'"* ]]; then
+            echo '::error::APK 包名或版本不匹配'
+            exit 1
+          fi
+          native_line=$(grep '^native-code: ' <<< "$badging")
+          declared=$(sed -nE 's/^android\.archs[[:space:]]*=[[:space:]]*//p' "$BUILDOZER_SPEC")
+          test -n "$declared"
+          IFS=',' read -ra architectures <<< "${declared// /}"
+          for abi in "${architectures[@]}"; do
+            [[ "$native_line" == *"'$abi'"* ]] || { echo "::error::APK 缺少 $abi"; exit 1; }
+          done
+          printf '%s\n' "$package_line" "$native_line"
+          cert_sha256=$actual_lower
+          apk_sha256=$(sha256sum "${apks[0]}" | awk '{print $1}')
+          echo "APK certificate SHA-256: $cert_sha256"
+          echo "APK SHA-256: $apk_sha256"
+          {
+            echo '### Android APK verification'
+            echo "- Certificate SHA-256: \`$cert_sha256\`"
+            echo "- APK SHA-256: \`$apk_sha256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p dist
           cp "${apks[0]}" "dist/${APP_NAME}-${VERSION}-android-debug.apk"
 
@@ -588,7 +640,11 @@ jobs:
         if: always() && steps.android_signing.outputs.key_dir != ''
         env:
           KEY_DIR: ${{ steps.android_signing.outputs.key_dir }}
-        run: rm -f -- "$KEY_DIR/debug.keystore"
+        run: |
+          set -eu
+          test "${KEY_DIR%/*}" = "$RUNNER_TEMP"
+          [[ "${KEY_DIR##*/}" == openlistsync-sign.* && ! -L "$KEY_DIR" ]] || exit 1
+          rm -f -- "$KEY_DIR/debug.keystore"
 
       - name: 上传artifact
         uses: actions/upload-artifact@v4
@@ -600,12 +656,14 @@ jobs:
           compression-level: 0
 
   create-release:
+    permissions:
+      contents: write
     name: 发布release
     runs-on: ubuntu-latest
     needs: [get-version, build-frontend, build-windows, build-darwin, build-docker, merge-docker, build-staticx, build-android]
     env:
       VERSION: ${{needs.get-version.outputs.VERSION}}
-    if: ${{ always() && !contains(needs.get-version.outputs.VERSION, 'dev') && needs.get-version.result == 'success' && needs.build-frontend.result == 'success' && needs.build-windows.result == 'success' && needs.build-darwin.result == 'success' && needs.build-docker.result == 'success' && needs.merge-docker.result == 'success' && needs.build-staticx.result == 'success' && ((needs.get-version.outputs.VERSION == 'v0.4.0' && needs.build-android.result == 'skipped') || (needs.get-version.outputs.VERSION != 'v0.4.0' && needs.build-android.result == 'success')) }}
+    if: ${{ !inputs.v040_apk_only && always() && !contains(needs.get-version.outputs.VERSION, 'dev') && needs.get-version.result == 'success' && needs.build-frontend.result == 'success' && needs.build-windows.result == 'success' && needs.build-darwin.result == 'success' && needs.build-docker.result == 'success' && needs.merge-docker.result == 'success' && needs.build-staticx.result == 'success' && needs.build-android.result == 'success' }}
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
@@ -618,7 +676,6 @@ jobs:
           merge-multiple: true
 
       - name: 检查Android发布产物
-        if: ${{ env.VERSION != 'v0.4.0' }}
         run: |
           apk_path=$(find dist -maxdepth 1 -type f -name "${APP_NAME}-${VERSION}-android-*.apk" -print -quit)
           if [ -z "$apk_path" ]; then

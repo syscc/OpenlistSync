@@ -51,20 +51,23 @@ class AndroidSigningTests(unittest.TestCase):
         self.env = dict(PATH=os.defpath, HOME=tmp.name, RUNNER_TEMP=tmp.name,
                         VERSION='fixture', GITHUB_OUTPUT=str(self.root / 'outputs'),
                         GITHUB_ENV=str(self.root / 'environment'), ANDROID_HOME=tmp.name,
+                        GITHUB_STEP_SUMMARY=str(self.root / 'summary'),
+                        BUILDOZER_SPEC=str(ROOT / 'buildozer.spec'),
                         APP_NAME='fixture', EXPECTED_SHA256='')
 
     def run_step(self, name, prefix='', **env):
         return subprocess.run(['bash', '-c', prefix + step('build-android', name)],
                               cwd=self.root, env=dict(self.env, **env), capture_output=True)
 
-    def test_secret_required_and_malformed_input_rejected(self):
+    def test_fixed_secret_is_optional_but_malformed_input_is_rejected(self):
         # No subprocess may fall back to the host keytool in these synthetic tests.
-        for version, secret, ok in [('pre', '', False), ('fixture-dev', '', True),
-                                    ('fixture-dev', '!', False)]:
+        for version, secret, ok in [('v0.4.0', '', True), ('v0.4.1', '', True),
+                                    ('fixture-dev', '', True), ('v0.4.0', '!', False),
+                                    ('v0.4.0', base64.b64encode(b'bad keystore').decode(), False)]:
             with self.subTest(version=version, secret=secret):
                 proc = self.run_step('准备Android签名密钥', 'keytool() { return 1; }\n',
                                      VERSION=version, ANDROID_DEBUG_KEYSTORE_BASE64=secret)
-                self.assertEqual(proc.returncode == 0, ok)
+                self.assertEqual(proc.returncode == 0, ok, proc.stderr)
 
     def test_private_key_directory_and_cleanup_scope(self):
         previous = self.root / '.android' / 'debug.keystore'
@@ -95,14 +98,29 @@ class AndroidSigningTests(unittest.TestCase):
         verifier.write_text('#!/bin/sh\ntest "$*" = "verify --print-certs bin/fixture.apk" || exit 2\n'
                             'printf "%s\\n" "$REPORT"\nexit "$STATUS"\n')
         verifier.chmod(0o700)
+        aapt = verifier.parent / 'aapt'
+        aapt.write_text('''#!/bin/sh
+test "$*" = "dump badging bin/fixture.apk" || exit 2
+echo "package: name='com.github.openlistsync' versionName='fixture'"
+arch=arm
+echo "native-code: '${arch}64-v8a' '${arch}eabi-v7a'"
+''')
+        aapt.chmod(0o700)
         digest = '1a' * 32
         report = 'Signer #1 certificate SHA-256 digest: ' + digest
-        for expected, output, code, ok in [('', report, '0', False), (digest, '', '0', False),
+        for expected, output, code, ok in [('', report, '0', True), ('', '', '0', False),
+                                           ('', report, '1', False),
+                                           ('', report + '\n' + report.replace('#1', '#2'), '0', False),
+                                           (digest, '', '0', False),
                                            ('0' * 64, report, '0', False), (digest, report, '1', False),
                                            (digest, report + '\n' + report.replace('#1', '#2'), '0', False),
                                            (digest.upper(), report, '0', True)]:
             with self.subTest(expected=expected, output=output, code=code):
-                proc = self.run_step('整理Android产物', EXPECTED_SHA256=expected, REPORT=output, STATUS=code)
+                proc = self.run_step('整理Android产物', 'sha256sum() { shasum -a 256 "$@"; }\n',
+                                     EXPECTED_SHA256=expected, REPORT=output, STATUS=code)
                 self.assertEqual(proc.returncode == 0, ok, proc.stderr)
                 dist = self.root / 'dist' / 'fixture-fixture-android-debug.apk'
                 self.assertEqual(dist.exists(), ok)
+                if ok:
+                    self.assertEqual(dist.read_bytes(), apk.read_bytes())
+                    dist.unlink()
