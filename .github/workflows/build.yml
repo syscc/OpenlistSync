@@ -386,6 +386,7 @@ jobs:
     name: 构建Android
     runs-on: ubuntu-latest
     needs: [get-version, build-frontend]
+    if: ${{ needs.get-version.outputs.VERSION != 'v0.4.0' }}
     env:
       VERSION: ${{ needs.get-version.outputs.VERSION }}
       BUILDOZER_SPEC: buildozer.spec
@@ -540,10 +541,10 @@ jobs:
   create-release:
     name: 发布release
     runs-on: ubuntu-latest
-    needs: [get-version, build-windows, build-darwin, build-docker, build-staticx, build-android]
+    needs: [get-version, build-frontend, build-windows, build-darwin, build-docker, merge-docker, build-staticx, build-android]
     env:
       VERSION: ${{needs.get-version.outputs.VERSION}}
-    if: ${{ !contains(needs.get-version.outputs.VERSION, 'dev') }}
+    if: ${{ always() && !contains(needs.get-version.outputs.VERSION, 'dev') && needs.get-version.result == 'success' && needs.build-frontend.result == 'success' && needs.build-windows.result == 'success' && needs.build-darwin.result == 'success' && needs.build-docker.result == 'success' && needs.merge-docker.result == 'success' && needs.build-staticx.result == 'success' && ((needs.get-version.outputs.VERSION == 'v0.4.0' && needs.build-android.result == 'skipped') || (needs.get-version.outputs.VERSION != 'v0.4.0' && needs.build-android.result == 'success')) }}
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
@@ -556,6 +557,7 @@ jobs:
           merge-multiple: true
 
       - name: 检查Android发布产物
+        if: ${{ env.VERSION != 'v0.4.0' }}
         run: |
           apk_path=$(find dist -maxdepth 1 -type f -name "${APP_NAME}-${VERSION}-android-*.apk" -print -quit)
           if [ -z "$apk_path" ]; then

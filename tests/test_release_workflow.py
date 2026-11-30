@@ -1,0 +1,161 @@
+"""Offline structural checks for version-specific GitHub Release workflow policy."""
+import ast
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
+JOBS = WORKFLOW['jobs']
+REQUIRED_JOBS = (
+    'get-version', 'build-frontend', 'build-windows', 'build-darwin',
+    'build-docker', 'merge-docker', 'build-staticx',
+)
+ALL_JOBS = REQUIRED_JOBS + ('build-android',)
+
+
+def condition(expression, version, results=None):
+    """Evaluate only the predicates and boolean operators used by these YAML gates."""
+    values = {'needs.get-version.outputs.VERSION': version, 'env.VERSION': version}
+    values.update({f'needs.{job}.result': value for job, value in (results or {}).items()})
+    text = expression.removeprefix('${{').removesuffix('}}').strip().replace('always()', 'True')
+    text = text.replace("!contains(needs.get-version.outputs.VERSION, 'dev')", str('dev' not in version.lower()))
+
+    def compare(match):
+        name, op, value = match.groups()
+        equal = values[name].lower() == value.lower()
+        return str(equal if op == '==' else not equal)
+
+    def boolean(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.BoolOp):
+            terms = [boolean(term) for term in node.values]
+            return {ast.And: all, ast.Or: any}[type(node.op)](terms)
+        raise AssertionError(f'Unsupported workflow predicate: {ast.dump(node)}')
+
+    text = re.sub(r"([\w.-]+)\s*(==|!=)\s*'([^']*)'", compare, text)
+    text = re.sub(r'\b(true|false)\b', lambda m: m.group().title(), text)
+    return boolean(ast.parse(text.replace('&&', ' and ').replace('||', ' or '), mode='eval').body)
+
+
+def android_job_result(version):
+    return 'success' if condition(JOBS['build-android']['if'], version) else 'skipped'
+
+
+def release_condition(version, results):
+    return condition(JOBS['create-release']['if'], version, results)
+
+
+def apk_check_enabled(version):
+    check = next(step for step in JOBS['create-release']['steps'] if step.get('name') == '检查Android发布产物')
+    return condition(check['if'], version)
+
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_android_result_truth_table(self):
+        self.assertEqual('skipped', android_job_result('v0.4.0'))
+        for version in ('v0.4.1', 'v1.0.0', 'v0.5.0-rc1'):
+            with self.subTest(version=version):
+                self.assertEqual('success', android_job_result(version))
+
+    def test_release_requires_every_required_job_and_expected_android_result(self):
+        for version, android_result in (
+            ('v0.4.0', 'skipped'),
+            ('v0.4.1', 'success'),
+        ):
+            with self.subTest(version=version, case='all successful/expected Android'):
+                results = {job: 'success' for job in ALL_JOBS}
+                results['build-android'] = android_result
+                self.assertTrue(release_condition(version, results))
+
+            for failed_job in REQUIRED_JOBS:
+                with self.subTest(version=version, failed_job=failed_job):
+                    results = {job: 'success' for job in ALL_JOBS}
+                    results['build-android'] = android_result
+                    results[failed_job] = 'failure'
+                    self.assertFalse(release_condition(version, results))
+
+            for skipped_job in REQUIRED_JOBS:
+                with self.subTest(version=version, skipped_job=skipped_job):
+                    results = {job: 'success' for job in ALL_JOBS}
+                    results['build-android'] = android_result
+                    results[skipped_job] = 'skipped'
+                    self.assertFalse(release_condition(version, results))
+
+        # v0.4.0 must not accept an Android artifact-producing success.
+        results = {job: 'success' for job in ALL_JOBS}
+        results['build-android'] = 'success'
+        self.assertFalse(release_condition('v0.4.0', results))
+
+        # Non-v0.4.0 versions must not release if Android was skipped or failed.
+        for android_result in ('skipped', 'failure'):
+            with self.subTest(android_result=android_result):
+                results = {job: 'success' for job in ALL_JOBS}
+                results['build-android'] = android_result
+                self.assertFalse(release_condition('v0.4.1', results))
+
+        # Dev versions are excluded even if every job result otherwise qualifies.
+        results = {job: 'success' for job in ALL_JOBS}
+        self.assertFalse(release_condition('v0.4.1-dev', results))
+
+    def test_release_dependencies_and_apk_check(self):
+        release = JOBS['create-release']
+        self.assertEqual(set(release['needs']), set(ALL_JOBS))
+        # Without a status function Actions implicitly adds success() and skips v0.4.0.
+        self.assertIn('always()', release['if'])
+        self.assertFalse(apk_check_enabled('v0.4.0'))
+        for version in ('v0.4.1', 'v1.0.0'):
+            with self.subTest(apk_version=version):
+                self.assertTrue(apk_check_enabled(version))
+
+    def test_android_non_dev_signing_secret_and_apk_signature_gate_remain(self):
+        steps = JOBS['build-android']['steps']
+        signing = next(step for step in steps
+                       if step.get('name') == '准备Android签名密钥')
+        signing_script = signing['run']
+        self.assertEqual(
+            '${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}',
+            signing['env']['ANDROID_DEBUG_KEYSTORE_BASE64'],
+        )
+        self.assertIn('elif [[ "$VERSION" != *dev* ]]; then', signing_script)
+        self.assertIn('ANDROID_DEBUG_KEYSTORE_BASE64', signing_script)
+        self.assertIn('exit 1', signing_script)
+
+        artifact_step = next(step for step in steps
+                             if step.get('name') == '整理Android产物')
+        signature_script = artifact_step['run']
+        self.assertIn('verify --print-certs', signature_script)
+        self.assertIn('EXPECTED_SHA256', signature_script)
+        self.assertIn('证书指纹未通过校验', signature_script)
+
+    @unittest.skipUnless(os.name == 'posix', 'workflow version step uses Bash')
+    def test_docker_push_keeps_all_version_txt_tags(self):
+        script = next(step['run'] for step in JOBS['get-version']['steps']
+                      if step.get('id') == 'getVersion')
+        self.assertIn('for version in "${versionList[@]}"', script)
+        self.assertIn('tagList+="-t $DOCKER_USER/$DOCKER_NAME:$version "', script)
+        self.assertIn('docker buildx imagetools create ${{ env.TAG_LIST }}',
+                      next(step['run'] for step in JOBS['merge-docker']['steps']
+                           if step.get('name') == '创建清单并推送'))
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            for version in ('v0.4.0', 'v0.4.1'):
+                (Path(tmp) / 'version.txt').write_text(f'{version},latest\n')
+                output.write_text('')
+                env = dict(WORKFLOW['env'], PATH=os.defpath, GITHUB_OUTPUT=str(output))
+                subprocess.run(['bash', '-eu', '-c', script], cwd=tmp, env=env, check=True)
+                values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+                self.assertEqual(values['VERSION'], version)
+                self.assertEqual(values['TAG_LIST'].split(),
+                                 ['-t', f'syscc/openlistsync:{version}', '-t', 'syscc/openlistsync:latest'])
+
+
+if __name__ == '__main__':
+    unittest.main()
