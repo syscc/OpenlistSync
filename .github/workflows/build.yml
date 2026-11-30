@@ -128,14 +128,13 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          outputs: |
-            type=docker
-            type=image,name=${{ env.DOCKER_USER }}/${{ env.DOCKER_NAME }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.DOCKER_USER }}/${{ env.DOCKER_NAME }},push-by-digest=true,name-canonical=true,push=true
 
       - name: 导出digest
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build-image.outputs.digest }}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo '::error::Invalid image digest'; exit 1; }
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: 上传digest到artifact
@@ -143,19 +142,31 @@ jobs:
         with:
           name: digests-${{ env.PLATFORM_PAIR }}
           path: /tmp/digests/*
+          if-no-files-found: error
           retention-days: 1
 
       - name: 从镜像中提取可执行文件
+        env:
+          IMAGE_DIGEST: ${{ steps.build-image.outputs.digest }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          docker create --name tmp ${{ steps.build-image.outputs.imageid }} /bin/true
-          docker cp tmp:/app/${{ env.APP_NAME }} ${{ env.APP_NAME }}
-          tar czf "$APP_NAME-$VERSION-$PLATFORM_PAIR.tar.gz" ${{ env.APP_NAME }}
+          image="$DOCKER_USER/$DOCKER_NAME@$IMAGE_DIGEST"
+          docker pull --platform "$TARGET_PLATFORM" "$image"
+          cid=$(docker create --platform "$TARGET_PLATFORM" "$image" /bin/true)
+          trap 'docker rm -v "$cid" >/dev/null' EXIT
+          docker cp "$cid:/app/$APP_NAME" "$APP_NAME"
+          if [ ! -s "$APP_NAME" ] || [ ! -x "$APP_NAME" ]; then
+            echo '::error::Missing, empty or non-executable Linux artifact'
+            exit 1
+          fi
+          tar czf "$APP_NAME-$VERSION-$PLATFORM_PAIR.tar.gz" "$APP_NAME"
 
       - name: 上传可执行文件到artifact
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ env.PLATFORM_PAIR }}
           path: ${{ env.APP_NAME }}-${{ env.VERSION }}-${{ env.PLATFORM_PAIR }}.tar.gz
+          if-no-files-found: error
           retention-days: 1
 
   merge-docker:
@@ -333,9 +344,9 @@ jobs:
       - name: 在Docker中进行静态打包
         run: |
           case "${{ matrix.platform }}" in
-            amd64) IMG="python:3.11-slim-bullseye"; LIB="/usr/lib/x86_64-linux-gnu" ;;
-            arm64) IMG="arm64v8/python:3.11-slim-bullseye"; LIB="/usr/lib/aarch64-linux-gnu" ;;
-            arm32) IMG="arm32v7/python:3.11-slim-bullseye"; LIB="/usr/lib/arm-linux-gnueabihf" ;;
+            amd64) LIB="/usr/lib/x86_64-linux-gnu" ;;
+            arm64) LIB="/usr/lib/aarch64-linux-gnu" ;;
+            arm32) LIB="/usr/lib/arm-linux-gnueabihf" ;;
           esac
 
           docker run --rm \
@@ -345,10 +356,10 @@ jobs:
             -e APP_NAME="${APP_NAME}" \
             -e LIB_PATH="${LIB}" \
             -e OPENLISTSYNC_STATICX=1 \
-            "${IMG}" \
+            python:3.11-slim-bookworm \
             sh -c '
               set -e
-              apt-get update
+              apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
               apt-get install -y --no-install-recommends \
                 build-essential zlib1g-dev patchelf binutils zip
               rm -rf /var/lib/apt/lists/*
@@ -581,6 +592,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           body_path: ${{ env.LOG_FILE }}
           prerelease: ${{ contains(env.VERSION, 'dev') || contains(env.VERSION, 'pre') || contains(env.VERSION, 'beta') }}

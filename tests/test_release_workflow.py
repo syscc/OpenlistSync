@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -155,6 +156,42 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(values['VERSION'], version)
                 self.assertEqual(values['TAG_LIST'].split(),
                                  ['-t', f'syscc/openlistsync:{version}', '-t', 'syscc/openlistsync:latest'])
+
+    @unittest.skipUnless(os.name == 'posix', 'Linux artifact step uses Bash')
+    def test_archive_uses_pushed_platform_digest_not_local_imageid(self):
+        steps = JOBS['build-docker']['steps']
+        build = next(s for s in steps if s.get('id') == 'build-image')
+        extract = next(s for s in steps if s.get('name') == '从镜像中提取可执行文件')
+        self.assertIn('push-by-digest=true', build['with']['outputs'])
+        self.assertEqual(extract['env']['IMAGE_DIGEST'], '${{ steps.build-image.outputs.digest }}')
+        self.assertEqual(extract['env']['TARGET_PLATFORM'], '${{ matrix.platform }}')
+        digest = 'sha256:' + 'a' * 64
+        env = dict(WORKFLOW['env'], PATH=os.defpath, TARGET_PLATFORM='linux/386', PLATFORM_PAIR='linux-386',
+                   VERSION='fixture', IMAGE_DIGEST=digest, REF=f'syscc/openlistsync@{digest}', COPYFILE_DISABLE='1')
+        stub = '''docker() {
+            case "$*" in
+                "pull --platform $TARGET_PLATFORM $REF") touch pulled ;;
+                "create --platform $TARGET_PLATFORM $REF /bin/true") test -f pulled || return 1; echo cid ;;
+                "cp cid:/app/$APP_NAME $APP_NAME") cp -p fixture "$APP_NAME" ;;
+                "rm -v cid") touch cleaned ;;
+                *) return 1 ;;
+            esac
+        }
+        '''
+        for payload, mode, ok in ((b'fixture', 0o700, True), (b'', 0o700, False), (b'fixture', 0o600, False)):
+            with self.subTest(payload=payload, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                fixture = Path(tmp) / 'fixture'
+                fixture.write_bytes(payload)
+                fixture.chmod(mode)
+                proc = subprocess.run(['bash', '-eu', '-c', stub + extract['run']], cwd=tmp, env=env, capture_output=True)
+                self.assertEqual(proc.returncode == 0, ok, proc.stderr)
+                self.assertTrue((Path(tmp) / 'cleaned').is_file())
+                archive = Path(tmp) / 'openlistsync-fixture-linux-386.tar.gz'
+                self.assertEqual(archive.is_file(), ok)
+                if ok:
+                    with tarfile.open(archive) as packed:
+                        self.assertEqual(packed.getnames(), ['openlistsync'])
+                        self.assertEqual(packed.extractfile('openlistsync').read(), payload)
 
 
 if __name__ == '__main__':

@@ -53,7 +53,7 @@ macOS arm64 上，CPython 3.9.6（`smbprotocol` 1.16.1）和 3.11.15（1.17.0）
 | Docker / 镜像中提取的 Linux 程序 | Alpine 3.20；amd64/arm64 扩展，arm/v6、arm/v7、386、s390x、ppc64le 基础 | 64 位两种目标的 musl wheel 元数据解析通过；其余目标未匹配同一套原生依赖（如 PyNaCl 1.6.2 只提供两种 musllinux 架构）。未构建镜像，未运行提取的程序。 |
 | Windows PyInstaller | amd64、arm64 配置扩展 | CPython 3.11 amd64 整组解析通过；arm64 仅扩展组通过，含平台专属 `sspilib`。arm64 基础组原有 `PyYAML==6.0.3` 无 CP311 wheel，不能声称整包可构建。未运行 `.exe`。 |
 | macOS PyInstaller | amd64、arm64 配置扩展 | CPython 3.11 两组解析通过；Intel 选用 cryptography 48.0.1，arm64 为 49.0.0。未运行打包程序。 |
-| Linux StaticX | Debian bullseye；amd64/arm64 扩展，arm32（arm/v7）基础；三个目标均打入 `tzdata` | 两种 64 位 glibc 2.31 目标解析通过；仅 StaticX 的 PyInstaller 步骤设置 `OPENLISTSYNC_STATICX=1` 收集时区资源。未验证打包、动态库装载、临时目录权限或目标系统运行。 |
+| Linux StaticX | Debian Bookworm 的 Python 3.11 镜像；amd64/arm64 使用扩展依赖，arm32（arm/v7）使用基础依赖；三个目标均打入 `tzdata` | 此前的 glibc 2.31 结果仅为依赖解析。StaticX 打包设置 `OPENLISTSYNC_STATICX=1` 收集时区资源；包构建成功不等于已验证目标机器上的动态库装载、临时目录权限或运行行为。 |
 | Android APK | arm64-v8a、armeabi-v7a 显式选用 p4a 2024.01.21 的 `cffi`、`cryptography` recipe，目标是本地目录与 crypt，不是桌面扩展版 | recipe 提供的 cryptography 2.8 本身没有 `AESSIV`，crypt 依赖应用层兼容路径；实际驱动按运行时导入检测。未打入 Paramiko 或 smbprotocol，不承诺 SFTP/SMB。未构建 APK、未上机验证。 |
 
 Android 的非 dev 产物（含预发布）要求在 GitHub Actions 配置 `ANDROID_DEBUG_KEYSTORE_BASE64`：应为与既有兼容安装包相同的 debug keystore 的 Base64，别名 `androiddebugkey`，采用 Android 默认 debug 口令。不要提交或输出密钥。CI 在专用临时 Android 用户目录载入它，用 Android SDK 的 `apksigner verify --print-certs` 验证最终 APK 并比对证书 SHA-256 后才收集产物。仅 dev 可不提供 Secret；这时临时签名不保证覆盖升级。固定签名不能让使用其他证书的既有安装包直接覆盖升级。
