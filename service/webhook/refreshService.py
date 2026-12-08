@@ -84,34 +84,39 @@ def _find_max_dir(client, parent_dir, prefix):
         return f"{prefix}1"
 
 
-def _expand_targets(env_s, client):
-    arr = []
-    if not env_s:
-        return arr
-    raw = [p.strip() for p in re.split(r"[,;:]", env_s) if p and p.strip() != '']
-    
-    for base in raw:
-        # 1. 处理通用 {max} 语法
-        def max_replacer(match):
-            parent = match.group(1) # e.g. "/a/b/" or ""
-            prefix = match.group(2) # e.g. "disk"
-            
-            # 如果没有父路径，默认使用根目录 /
-            search_dir = parent if parent else '/'
-            
-            best_name = _find_max_dir(client, search_dir, prefix)
-            
-            if not parent:
-                 return f"/{best_name}"
-            return f"{parent}{best_name}"
+def _dir_path(path):
+    # Canonical trailing slash makes equality and descendant checks use the same directory boundary.
+    return re.sub(r'/+', '/', f'/{path}/')
 
-        base = re.sub(r"(^|.*?/)([^/]*)\{max\}", max_replacer, base)
-        
-        if not base.startswith('/'):
-            base = '/' + base
-        base = re.sub(r"/{2,}", "/", base).rstrip('/')
-        arr.append(base)
-    return arr
+
+def _target_templates(setting):
+    return [_dir_path(p.strip()) for p in re.split(r'[,;:]', setting or '') if p.strip()]
+
+
+def _expand_target(template, client):
+    def replace(match):
+        parent, prefix = match.groups()
+        return parent + _find_max_dir(client, parent or '/', prefix)
+
+    return re.sub(r'(^|.*?/)([^/]*)\{max\}', replace, template)
+
+
+def _matches_targets(setting, dsts, client):
+    # A static match needs no storage lookup, even if a dynamic template was listed first.
+    for template in sorted(_target_templates(setting), key=lambda p: '{max}' in p):
+        if '{max}' in template:
+            possible = re.compile('[^/]*'.join(re.escape(part) for part in template.split('{max}')))
+            if not any(possible.match(d) for d in dsts):
+                continue
+            template = _expand_target(template, client)
+        if any(d.startswith(template) for d in dsts):
+            return True
+    return False
+
+
+def _missing_path(message):
+    text = (message or '').strip().lower()
+    return text == '404 storage entry not found' or re.search(r'(?:^|[:：]\s*)(?:404\s+)?object not found$', text) is not None
 
 
 _recent_refresh = {}
@@ -143,7 +148,7 @@ def refresh_after_task(job, status):
         _recent_refresh[key] = now
 
     client = openlistService.getClientById(openlistId)
-    dsts = dst_value.split(':') if dst_value else []
+    dsts = [_dir_path(d.strip()) for d in dst_value.split(':') if d.strip()]
     src_norm = re.sub(r"/{2,}", "/", src).rstrip('/') + '/'
     tv_src_env = (os.getenv('TVsource') or '').strip()
     mov_src_env = (os.getenv('MOVsource') or '').strip()
@@ -151,13 +156,12 @@ def refresh_after_task(job, status):
     mov_src_norm = re.sub(r"/{2,}", "/", mov_src_env).rstrip('/') + '/' if mov_src_env else ''
     is_tv = bool(tv_src_norm and src_norm.startswith(tv_src_norm))
     logger.info(f"Refresh context: is_tv={is_tv}, src={src}, dsts={dsts}")
-    base_paths = []
     name = remark
     # 解析二级目录：从源路径中提取根之后到剧名之前的第一级目录
     second_level = None
     try:
         root_norm = tv_src_norm if is_tv else mov_src_norm
-        if root_norm:
+        if root_norm and src_norm.startswith(root_norm):
             tail = src_norm[len(root_norm):]
             tail = tail.lstrip('/')
             segs = [s for s in tail.split('/') if s]
@@ -165,98 +169,26 @@ def refresh_after_task(job, status):
                 second_level = segs[0]
     except Exception:
         second_level = None
-    dedup = []
-    seen = set()
-    tv_src = os.getenv('TVsource') or ''
-    mov_src = os.getenv('MOVsource') or ''
-
-    dst_target_env = os.getenv('DST_TV_TARGETS') if is_tv else os.getenv('DST_MOV_TARGETS')
-    sync_target_env = os.getenv('SYNC_TV_TARGETS') if is_tv else os.getenv('SYNC_MOV_TARGETS')
-    dst_bases = _expand_targets(dst_target_env, client)
-    sync_bases = _expand_targets(sync_target_env, client)
-    dst_used = False
-    for d in dsts:
-        for b in dst_bases:
-            if d.startswith(b.rstrip('/') + '/'):
-                dst_used = True
-                break
-        if dst_used:
-            break
+    kind = 'TV' if is_tv else 'MOV'
+    dst_used = _matches_targets(os.getenv(f'DST_{kind}_TARGETS'), dsts, client)
+    sync_target_env = os.getenv(f'SYNC_{kind}_TARGETS')
     env_refresh = None
     if dst_used:
-        env_refresh = os.getenv('DST_REFRESH_TV') if is_tv else os.getenv('DST_REFRESH_MOV')
-    else:
-        if is_tv:
-            env_refresh = os.getenv('SYNC_REFRESH_TV')
-        else:
-            env_refresh = os.getenv('SYNC_REFRESH_MOV')
-    
+        env_refresh = os.getenv(f'DST_REFRESH_{kind}')
+    elif not sync_target_env or _matches_targets(sync_target_env, dsts, client):
+        # Without configured SYNC targets, keep the legacy optional media refresh paths.
+        env_refresh = os.getenv(f'SYNC_REFRESH_{kind}')
     logger.info(f"Refresh env config: dst_used={dst_used}, env_refresh={env_refresh}")
-    
-    if env_refresh:
-        # 使用通用展开逻辑处理刷新路径中的 {max}
-        raw_refresh_paths = _expand_targets(env_refresh, client)
-        for base in raw_refresh_paths:
-            path = f"{base}/{name}"
-            if second_level:
-                path = f"{base}/{second_level}/{name}"
-            if path not in seen:
-                dedup.append(path)
-                seen.add(path)
-        
-        # 即使配置了刷新变量，也自动追加任务的目标路径（SYNC模式下）
-        # 这样可以保证：不管变量怎么配，至少任务同步过去的地方会被刷新
-        # 如果用户只想刷新变量指定的目录，不想刷新任务目标目录，这种场景比较少见，暂不考虑
-        if not dst_used:
-             for d in dsts:
-                d = d.rstrip('/')
-                if d not in seen:
-                    dedup.append(d)
-                    seen.add(d)
-    else:
-        # 如果未配置刷新变量，则使用默认策略
-        if dst_used:
-            # DST模式：默认刷新源目录
-            base = (tv_src if is_tv else mov_src).strip()
-            if base:
-                base = re.sub(r"/{2,}", "/", base).rstrip('/')
-                path = f"{base}/{name}"
-                if second_level:
-                    path = f"{base}/{second_level}/{name}"
-                if path not in seen:
-                    dedup.append(path)
-                    seen.add(path)
-        else:
-            # SYNC模式：默认刷新所有同步目标目录
-            # 注意：这里的dsts是任务实际执行的目标路径列表（已包含变量替换后的结果）
-            for d in dsts:
-                d = d.rstrip('/')
-                # 任务目标路径通常已经是 .../剧名/ 的形式，所以直接使用
-                if d not in seen:
-                    dedup.append(d)
-                    seen.add(d)
-    base_paths = dedup
-    if not base_paths:
-        # 如果通过变量解析出的刷新路径为空，尝试回退到默认策略（刷新任务目标路径）
-        # 这种情况通常发生在配置了变量但变量解析结果为空，或者变量配置有误
-        logger.info("Refresh base_paths empty from env, fallback to task dsts")
-        if dst_used:
-             # DST模式：默认刷新源目录
-            base = (tv_src if is_tv else mov_src).strip()
-            if base:
-                base = re.sub(r"/{2,}", "/", base).rstrip('/')
-                path = f"{base}/{name}"
-                if path not in seen:
-                    dedup.append(path)
-                    seen.add(path)
-        else:
-             # SYNC模式：默认刷新所有同步目标目录
-            for d in dsts:
-                d = d.rstrip('/')
-                if d not in seen:
-                    dedup.append(d)
-                    seen.add(d)
-        base_paths = dedup
+
+    relative = f'{second_level}/{name}' if second_level else name
+    base_paths = [_dir_path(_expand_target(t, client) + relative) for t in _target_templates(env_refresh)]
+    if not dst_used:
+        base_paths.extend(dsts)
+    elif not base_paths:
+        media_root = tv_src_norm if is_tv else mov_src_norm
+        if media_root:
+            # A nonempty but unusable DST refresh setting historically falls back to root/name.
+            base_paths.append(_dir_path(media_root + (name if env_refresh else relative)))
 
     if not base_paths:
         logger.info("Refresh skipped: no base_paths found")
@@ -264,37 +196,29 @@ def refresh_after_task(job, status):
     
     logger.info(f"Refresh targets: {base_paths}")
 
-    # 解析 Season 并刷新
-    resolved = []
-    for base in base_paths:
-        if is_tv:
-            resolved.extend(_resolve_season_paths(client, base))
-        else:
-            resolved.append(base.rstrip('/') + '/')
+    # Carry destination provenance through season expansion and both rounds of deduplication.
+    actual = set(dsts)
+    resolved = {}
+    for base in dict.fromkeys(base_paths):
+        for path in (_resolve_season_paths(client, base) if is_tv else (base,)):
+            path = _dir_path(path)
+            resolved[path] = resolved.get(path, False) or base in actual or path in actual
+
     ok_list = []
-    fail_list = []
-    for p in resolved:
-        ok, msg = _refresh_path(client, p)
+    failures = []
+    for path, required in resolved.items():
+        ok, msg = _refresh_path(client, path)
         if ok:
-            ok_list.append(p)
+            ok_list.append(path)
         else:
-            fail_list.append({'path': p, 'msg': msg})
-    
-    # 智能过滤：如果至少有一个路径刷新成功，则忽略那些因为“对象不存在”而失败的路径
-    # 场景：配置了 {max} 变量指向了新盘，但老剧集实际存在于旧盘。
-    # 旧盘路径通常包含在 dsts 中并会刷新成功，此时新盘路径的“不存在”报错是可以忽略的。
-    if ok_list:
-        final_fail_list = []
-        for item in fail_list:
-            msg = item['msg'] or ''
-            if 'object not found' in msg.lower():
-                logger.info(f"Refresh failed but ignored (covered by other success): {item['path']}")
-                continue
-            final_fail_list.append(f"{item['path']} ❌ {msg}")
-        fail_list_str = final_fail_list
-    else:
-        # 如果全部失败，则保留所有报错
-        fail_list_str = [f"{x['path']} ❌ {x['msg']}" for x in fail_list]
+            failures.append((path, msg, required))
+
+    fail_list_str = []
+    for path, msg, required in failures:
+        if ok_list and not required and _missing_path(msg):
+            logger.info(f"Optional refresh path missing (covered by other success): {path}")
+        else:
+            fail_list_str.append(f"{path} ❌ {msg}")
 
     logger.info(f"Refresh result: ok={len(ok_list)}, fail={len(fail_list_str)}")
 

@@ -34,23 +34,19 @@ def _source_snapshot_identity_json(identity):
     return json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
 
-def _snapshot_rows(jobId, entries):
-    rows = {}
-    for entry in entries:
-        path = entry.get('path')
-        if not isinstance(path, str) or not path or path.startswith('/') or '\\' in path:
-            raise ValueError('snapshot path must be a normalized relative virtual path')
-        normalized = posixpath.normpath(path)
-        if normalized != path or normalized in ('.', '..') or normalized.startswith('../'):
-            raise ValueError('snapshot path must be a normalized relative virtual path')
-        isDir = bool(entry.get('isDir', entry.get('is_dir', False)))
-        size = None if isDir else entry.get('size')
-        if not isDir and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
-            raise ValueError('snapshot file size must be a non-negative integer')
-        fingerprint = entry.get('fingerprint')
-        rows[path] = (int(jobId), path, 1 if isDir else 0, size,
-                      None if fingerprint is None else str(fingerprint))
-    return list(rows.values())
+def _snapshot_row(jobId, entry):
+    path = entry.get('path')
+    if not isinstance(path, str) or not path or path.startswith('/') or '\\' in path:
+        raise ValueError('snapshot path must be a normalized relative virtual path')
+    normalized = posixpath.normpath(path)
+    if normalized != path or normalized in ('.', '..') or normalized.startswith('../'):
+        raise ValueError('snapshot path must be a normalized relative virtual path')
+    isDir = bool(entry.get('isDir', entry.get('is_dir', False)))
+    size = None if isDir else entry.get('size')
+    if not isDir and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
+        raise ValueError('snapshot file size must be a non-negative integer')
+    fingerprint = entry.get('fingerprint')
+    return int(jobId), path, int(isDir), size, None if fingerprint is None else str(fingerprint)
 
 
 def getJobList(params=None):
@@ -169,7 +165,7 @@ def getSourceSnapshot(conn, jobId):
                                  'entryCount': 0, 'fullScanTime': None, 'identity': None})
         rows = conn.execute(
             'select path, isDir, size, fingerprint from job_source_snapshot where jobId=? order by path',
-            (jobId,)).fetchall()
+            (jobId,))
         entries = []
         for path, isDir, size, fingerprint in rows:
             entry = {'path': path, 'isDir': isDir, 'size': size}
@@ -185,7 +181,6 @@ def getSourceSnapshot(conn, jobId):
 
 @sqlBase.connect_sql
 def replaceSourceSnapshot(conn, jobId, entries, identity, fullScan):
-    rows = _snapshot_rows(jobId, entries)
     identityJson = _source_snapshot_identity_json(identity)
     scanTime = int(time.time())
     try:
@@ -201,23 +196,26 @@ def replaceSourceSnapshot(conn, jobId, entries, identity, fullScan):
         if currentIdentity != identity:
             raise RuntimeError(G('job_changed_during_sync'))
         conn.execute('delete from job_source_snapshot where jobId=?', (jobId,))
-        if rows:
-            conn.executemany(
-                'insert into job_source_snapshot(jobId,path,isDir,size,fingerprint) values (?,?,?,?,?)', rows)
+        conn.executemany(
+            'insert into job_source_snapshot(jobId,path,isDir,size,fingerprint) values (?,?,?,?,?) '
+            'on conflict(jobId,path) do update set isDir=excluded.isDir, size=excluded.size, '
+            'fingerprint=excluded.fingerprint', (_snapshot_row(jobId, entry) for entry in entries))
+        entryCount = conn.execute(
+            'select count(*) from job_source_snapshot where jobId=?', (jobId,)).fetchone()[0]
         conn.execute(
             'insert into job_source_snapshot_meta(jobId,initialized,scanTime,entryCount,fullScanTime,identity) '
             'values (?,1,?,?,?,?) on conflict(jobId) do update set initialized=1, '
             'scanTime=excluded.scanTime, entryCount=excluded.entryCount, '
             'fullScanTime=case when ? then excluded.fullScanTime '
             'else job_source_snapshot_meta.fullScanTime end, identity=excluded.identity',
-            (jobId, scanTime, len(rows), scanTime if fullScan else None, identityJson, 1 if fullScan else 0),
+            (jobId, scanTime, entryCount, scanTime if fullScan else None, identityJson, 1 if fullScan else 0),
         )
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     return {'jobId': int(jobId), 'initialized': 1, 'scanTime': scanTime,
-            'entryCount': len(rows), 'fullScanTime': scanTime if fullScan else None,
+            'entryCount': entryCount, 'fullScanTime': scanTime if fullScan else None,
             'identity': identityJson}
 
 
@@ -229,12 +227,8 @@ def checkpointSourceFile(conn, jobId, entry, identity, directories=()):
     identity captured at scan time.  The meta row is created uninitialised so a
     crash during a first run still forces a full comparison next time.
     """
-    rows = _snapshot_rows(jobId, [entry])
-    if not rows:
-        raise ValueError('snapshot entry is required')
-    directoryRows = _snapshot_rows(jobId, [
-        dict(item, isDir=1, size=None) for item in directories
-    ])
+    fileRow = _snapshot_row(jobId, entry)
+    directoryRows = (_snapshot_row(jobId, dict(item, isDir=1, size=None)) for item in directories)
     identityJson = _source_snapshot_identity_json(identity)
     try:
         conn.execute('begin immediate')
@@ -249,7 +243,7 @@ def checkpointSourceFile(conn, jobId, entry, identity, directories=()):
         if currentIdentity != identity:
             raise RuntimeError(G('job_changed_during_sync'))
 
-        path = rows[0][1]
+        path = fileRow[1]
         existing = conn.execute(
             'select isDir from job_source_snapshot where jobId=? and path=?',
             (jobId, path)).fetchone()
@@ -262,7 +256,7 @@ def checkpointSourceFile(conn, jobId, entry, identity, directories=()):
             'insert into job_source_snapshot(jobId,path,isDir,size,fingerprint) '
             'values (?,?,?,?,?) on conflict(jobId,path) do update set '
             'isDir=excluded.isDir, size=excluded.size, fingerprint=excluded.fingerprint',
-            rows[0])
+            fileRow)
         for row in directoryRows:
             conn.execute(
                 'insert or ignore into job_source_snapshot(jobId,path,isDir,size,fingerprint) '
@@ -439,26 +433,28 @@ def deleteJobTaskByRunTime(runTime):
 
 @sqlBase.connect_sql
 def addJobTaskItemMany(conn, jobTaskItemList, retryTaskId=None, moveResults=None):
-    rows = []
     outcomes = {}
-    for item in jobTaskItemList:
-        row = {'originalItemId': None, 'deleteFingerprint': None, **item}
-        row['rapidUpload'] = int(row.get('rapidUpload') == 1)
-        rows.append(row)
-        if row['originalItemId'] is not None:
-            outcomes[row['originalItemId']] = (row['status'], row['errMsg'])
+
+    def rows():
+        for item in jobTaskItemList:
+            row = {'originalItemId': None, 'deleteFingerprint': None, **item}
+            row['rapidUpload'] = int(row.get('rapidUpload') == 1)
+            if retryTaskId is not None and row['originalItemId'] is not None:
+                outcomes[row['originalItemId']] = (row['status'], row['errMsg'])
+            yield row
+
     conn.execute('begin immediate')
     conn.executemany(
         'insert into job_task_item (taskId,srcPath,dstPath,isPath,fileName,fileSize,type,openlistTaskId,status,'
         'errMsg,rapidUpload,originalItemId,deleteFingerprint) values (:taskId,:srcPath,:dstPath,:isPath,:fileName,'
-        ':fileSize,:type,:openlistTaskId,:status,:errMsg,:rapidUpload,:originalItemId,:deleteFingerprint)', rows)
+        ':fileSize,:type,:openlistTaskId,:status,:errMsg,:rapidUpload,:originalItemId,:deleteFingerprint)', rows())
     if retryTaskId is not None:
         # Publish the latest outcomes and the new history rows in one transaction.
         outcomes.update(moveResults or {})
         conn.executemany('update job_task_item set retryStatus=?,retryProgress=?,retryErrMsg=? '
                          'where id=? and retryTaskId=? and status=7',
-                         [(status, 100 if status == 2 else 0, error, oid, retryTaskId)
-                          for oid, (status, error) in outcomes.items()])
+                         ((status, 100 if status == 2 else 0, error, oid, retryTaskId)
+                          for oid, (status, error) in outcomes.items()))
         conn.execute('update job_task_item set retryStatus=7,retryErrMsg=? where retryTaskId=? and retryStatus in (0,1)',
                      ('Retry ended without a verified result.', retryTaskId))
     conn.commit()

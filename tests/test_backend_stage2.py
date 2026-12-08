@@ -823,6 +823,25 @@ class SnapshotTestBase(TemporaryDatabaseTest):
 
 
 class SourceSnapshotDatabaseTests(SnapshotTestBase):
+    def test_streamed_replace_keeps_last_duplicate_and_rolls_back_a_late_bad_row(self):
+        job = self.job()
+        self.persist_job(job)
+        row = {'path': 'file', 'isDir': False, 'size': 1}
+        identity = self.seed_snapshot(job, [row, dict(row, size=2)])
+        before = jobMapper.getSourceSnapshot(job['id'])
+        self.assertEqual(1, before['meta']['entryCount'])
+        self.assertEqual(2, before['entries'][0]['size'])
+
+        with self.connect() as conn:
+            def entries():
+                yield dict(row, path='new')
+                self.assertEqual([('new',)], conn.execute(
+                    'select path from job_source_snapshot where jobId=?', (job['id'],)).fetchall())
+                yield dict(row, path='../invalid')
+
+            with self.assertRaises(ValueError):
+                jobMapper.replaceSourceSnapshot.__wrapped__(conn, job['id'], entries(), identity, True)
+        self.assertEqual(before, jobMapper.getSourceSnapshot(job['id']))
 
     def test_mapper_identity_mismatch_rolls_back_entries_and_meta(self):
         job = self.job()
@@ -1082,6 +1101,7 @@ class SnapshotCheckpointTaskTests(SnapshotTestBase):
             checkpoint.assert_not_called()
             task.checkpointSourceFile('/src/sub/', '/dst2/sub/', 'file.mkv')
             checkpoint.assert_called_once()
+            self.assertEqual({}, task.deliveredSourceFiles)
             args = checkpoint.call_args.args
             self.assertEqual('sub/file.mkv', args[1]['path'])
             self.assertEqual(['sub'], [row['path'] for row in args[3]])

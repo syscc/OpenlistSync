@@ -81,6 +81,14 @@ class JobLifecycleTests(unittest.TestCase):
         self.remote.copyFile.assert_called_once_with('/src/', '/dst/', 'sample')
         self.assertEqual(1, jobMapper.getSourceSnapshot(1)['meta']['initialized'])
 
+    def test_full_transfer_queue_drains_every_item_before_publishing_history(self):
+        files = {f'file-{i}': {'is_dir': False, 'size': i} for i in range(8)}
+        self.remote.fileListDetailApi.side_effect = lambda path, *_: files if path == '/src/' else {}
+        with mock.patch.object(jobClient, '_MAX_WAITING_COPY', 2):
+            self.assertTrue(self.client.doJob())
+            self.assertCountEqual([(name, 2) for name in files], self.assert_completed(2))
+        self.assertEqual(len(files), self.remote.copyFile.call_count)
+
     def test_retry_worker_is_silent_and_keeps_snapshot_untouched(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute('insert into job_task(id,jobId,status) values(70,1,3)')
