@@ -38,9 +38,15 @@ def _list_seasons(client, base_path):
         return []
 
 
+def _season_parent(path):
+    """Return the direct parent, including its trailing slash, only for Season N paths."""
+    match = re.search(r"/Season\s+\d+$", path.rstrip('/'))
+    return path[:match.start() + 1] if match else None
+
+
 def _resolve_season_path(client, base_path):
     base_path = base_path.rstrip('/')
-    if re.search(r"/Season\s+\d+$", base_path):
+    if _season_parent(base_path):
         return base_path + '/'
     ss = _list_seasons(client, base_path)
     if ss:
@@ -49,7 +55,7 @@ def _resolve_season_path(client, base_path):
 
 def _resolve_season_paths(client, base_path):
     base_path = base_path.rstrip('/')
-    if re.search(r"/Season\s+\d+$", base_path):
+    if _season_parent(base_path):
         return [base_path + '/']
     ss = _list_seasons(client, base_path)
     if ss:
@@ -171,20 +177,16 @@ def refresh_after_task(job, status):
         second_level = None
     kind = 'TV' if is_tv else 'MOV'
     dst_used = _matches_targets(os.getenv(f'DST_{kind}_TARGETS'), dsts, client)
-    sync_target_env = os.getenv(f'SYNC_{kind}_TARGETS')
-    env_refresh = None
-    if dst_used:
-        env_refresh = os.getenv(f'DST_REFRESH_{kind}')
-    elif not sync_target_env or _matches_targets(sync_target_env, dsts, client):
-        # Without configured SYNC targets, keep the legacy optional media refresh paths.
-        env_refresh = os.getenv(f'SYNC_REFRESH_{kind}')
+    env_refresh = os.getenv(f'DST_REFRESH_{kind}' if dst_used else f'SYNC_REFRESH_{kind}')
     logger.info(f"Refresh env config: dst_used={dst_used}, env_refresh={env_refresh}")
+    roots = _target_templates(env_refresh)
+    if not dst_used and (not roots or not _matches_targets(os.getenv(f'SYNC_{kind}_TARGETS'), dsts, client)):
+        logger.info("Refresh skipped: no SYNC refresh roots or no matching SYNC target")
+        return
 
     relative = f'{second_level}/{name}' if second_level else name
-    base_paths = [_dir_path(_expand_target(t, client) + relative) for t in _target_templates(env_refresh)]
-    if not dst_used:
-        base_paths.extend(dsts)
-    elif not base_paths:
+    base_paths = [_dir_path(_expand_target(t, client) + relative) for t in roots]
+    if dst_used and not base_paths:
         media_root = tv_src_norm if is_tv else mov_src_norm
         if media_root:
             # A nonempty but unusable DST refresh setting historically falls back to root/name.
@@ -200,9 +202,10 @@ def refresh_after_task(job, status):
     actual = set(dsts)
     resolved = {}
     for base in dict.fromkeys(base_paths):
+        required_base = base in actual or (is_tv and not dst_used and _season_parent(base) in actual)
         for path in (_resolve_season_paths(client, base) if is_tv else (base,)):
             path = _dir_path(path)
-            resolved[path] = resolved.get(path, False) or base in actual or path in actual
+            resolved[path] = resolved.get(path, False) or required_base or path in actual
 
     ok_list = []
     failures = []
