@@ -1,6 +1,6 @@
 <div align="center">
   <a href=""><img width="200px" alt="logo" src="web/public/logo.svg"/></a>
-  <p><em>OpenlistSync是一个适用于OpenList的自动化同步工具 Sync for OpenList</em></p>
+  <p><em>OpenlistSync · 多目标文件同步与 MoviePilot 入库联动</em></p>
   <div>
     <a href="https://github.com/syscc/OpenlistSync/blob/main/LICENSE">
       <img src="https://img.shields.io/github/license/syscc/OpenlistSync" alt="License" />
@@ -28,9 +28,9 @@
 
 ---
 
-OpenlistSync 最初基于 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0，当前源码已对齐上游 v0.5.2 中适用的功能。本项目独立发版；对齐范围、隔离测试结果及未实测的云端行为见[功能对照与验收](doc/taosync-v0.5.2-matrix.md)。
+OpenlistSync 可以按计划或手动将一个源目录同步到多个目标。内置引擎支持本地目录、SMB、FTP/FTPS、SFTP、阿里云盘及加密挂载；B2、R2、OSS 等对象存储通过外部 [OpenList](https://github.com/OpenListTeam/OpenList) 挂载访问，而非内置 S3 直连。接入 [MoviePilot](https://github.com/jxxghp/MoviePilot) 后，入库通知可通过 Webhook 触发影视文件同步，再刷新 OpenList 媒体目录，供 STRM 驱动更新 `.strm` 文件。
 
-在原有的项目基础上主要改动，新增通过 [MoviePilot](https://github.com/jxxghp/MoviePilot) 入库通知自动同步下载的影视文件到 [OpenList](https://github.com/OpenListTeam/OpenList)；并刷新，利用 [OpenList](https://github.com/OpenListTeam/OpenList) 的 `Strm` 驱动自动更新 Strm 文件自动入库。
+本项目源自 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0，独立发版。[v0.5.2 功能对照](https://github.com/syscc/OpenlistSync/blob/main/doc/taosync-v0.5.2-matrix.md)列出了已适配的功能及验证范围。`main` 还选择性移植了[上游 v0.5.5 发布后的大目录内存优化](https://github.com/dr34m-cn/taosync/commit/2bc91d4b3660b5ed6086f960121b8d433c7891e8)，并调整了同步后的目录刷新范围；这不是对 v0.5.5 的整版升级。这两项改动不在 OpenlistSync [v0.4.0 发行版](https://github.com/syscc/OpenlistSync/releases/tag/v0.4.0)中。
 
 **如果好用，请 Star！非常感谢！**  [GitHub](https://github.com/syscc/OpenlistSync)  [DockerHub](https://hub.docker.com/r/syscc/openlistsync)
 
@@ -106,6 +106,8 @@ OpenlistSync 最初基于 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0�
 > **警告！不要在外网暴露本系统，否则后果自负！**
 > 建议仅在可信网络访问。确需远程访问时，请使用强密码和提供 TLS 的反向代理；程序不提供内置 HTTPS 监听。
 
+> **文件一致性：** 多目标同步期间请保持源文件不变；各目标的成功记录不能证明它们收到了同一版本。移动作业若在最终核验期间超过时限，仍可能执行删源。必须保留源文件时，请用复制而非移动。
+
 ## 用途举例
 
 #### 1. 同步备份
@@ -142,8 +144,8 @@ OpenlistSync 最初基于 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0�
 * 干净卸载，不用的时候删掉即可，无任何残留或依赖，不影响系统里其他程序
 * 登录密码不可逆散列保存，支持重置密码，也可在首次创建数据库时通过配置文件或环境变量设置初始管理员密码
 * 核心同步功能可在仅连接 OpenList 的环境运行；媒体刮削、通知等外部集成功能仅在配置并使用时访问 TMDb 或对应通知服务
-* 完善的错误处理，稳定可靠，逻辑自洽；可能出错，但永不崩溃（我猜的）
-* 完善的日志，所有错误都会被记录
+* 大目录作业的待复制队列上限为 `4096` 项，队列满时扫描线程等待。实时进度按请求生成明细，源快照和任务历史分别流式写入 SQLite。这个上限不限制总文件数，也不限制仍随文件数增长的已完成记录和预检清单。
+* 文件同步和目录刷新分别通知。判断文件是否复制成功看作业历史；判断媒体库是否更新看刷新结果和实际目录。
 * 同时管理外部 OpenList/AList 和一个受保护的内置引擎。内置引擎按本机能力提供本地目录、SMB、FTP/FTPS、SFTP、阿里云盘及加密目录挂载。
 * 内置挂载可设置目录扫描缓存保留天数：默认 `30`，`0` 关闭并清除，`-1` 不过期。启用作业扫描缓存后可跨重启复用；在存储端直接改动的文件可能要等缓存到期或重新扫描才可见。周期完整比对、镜像和移动删除前仍核对实时状态。
 * 挂载编辑器可直接浏览指定的 SMB 共享、FTP 和 SFTP（先测试并确认指纹），在存储根和已配置路径间切换；可在远程目录、阿里云盘以及 crypt 的底层目录内新建并选中子目录。虚拟引擎根不可新建目录。
@@ -323,7 +325,10 @@ max_copy=5
   - 解析标题中“名称(年份)”并识别类型（是否包含 `Sxx`/`Exx`/`Exx-Exx` → 电视剧）
   - 如果存在同名且启用的作业，默认延迟 30 秒后触发手动执行（可通过 `WEBHOOK_DELAY` 或请求参数 `delay` 覆盖；上方 Compose 示例显式设置为 60 秒）
   - 若不存在同名作业：检查源存在后自动创建仅手动作业并立即执行；优先使用 `WEBHOOK_OPENLIST_NAME` 指定的外部 OpenList 引擎，未配置时使用首个外部引擎
-  - 任务完成后根据刷新目标集合自动刷新电影媒体目录，或电视剧媒体目录及其所有季目录，并发送通知
+  - 非静默作业成功或部分成功后会单独刷新目录。实际目标与配置根相同或位于其子目录时算命中。`DST_*_TARGETS` 优先：命中时按 DST 规则刷新；否则刷新作业实际目标，命中对应类别的 `SYNC_*_TARGETS` 才追加 `SYNC_REFRESH_*`。**兼容例外：**未配置该类别的 `SYNC_*_TARGETS` 时，仍可能追加媒体刷新目录。
+  - 以电影配置为例：未设置 `DST_MOV_TARGETS`、且 `SYNC_MOV_TARGETS=/115/disk{max}/movies` 时，普通作业从 `/sync/tools` 同步到 `/B2/tools`、`/R2/tools`、`/oss/tools`，刷新只访问这三个目标，不会为 `{max}` 探测 `/115`。参与刷新的实际目标返回 404 时仍会报告；有其他路径成功时，缺失的备用媒体路径可以忽略。
+
+> **刷新通知的边界：** `{max}` 父目录列举失败时会回退到“前缀 + 1”，因此可能跳过媒体映射；使用 DST 默认媒体源按季刷新时，一季成功也可能掩盖另一季的 404。这两种情况下，成功通知不代表所有预期目录都已刷新。
 
 ### 运行时环境变量
 
