@@ -30,7 +30,7 @@
 
 OpenlistSync 可以按计划或手动将一个源目录同步到多个目标。内置引擎支持本地目录、SMB、FTP/FTPS、SFTP、阿里云盘及加密挂载；B2、R2、OSS 等对象存储通过外部 [OpenList](https://github.com/OpenListTeam/OpenList) 挂载访问，而非内置 S3 直连。接入 [MoviePilot](https://github.com/jxxghp/MoviePilot) 后，入库通知可通过 Webhook 触发影视文件同步，再刷新 OpenList 媒体目录，供 STRM 驱动更新 `.strm` 文件。
 
-本项目源自 [TaoSync](https://github.com/dr34m-cn/taosync) v0.4.0，独立发版。[v0.5.2 功能对照](https://github.com/syscc/OpenlistSync/blob/main/doc/taosync-v0.5.2-matrix.md)列出了已适配的功能及验证范围。`main` 还选择性移植了[上游 v0.5.5 发布后的大目录内存优化](https://github.com/dr34m-cn/taosync/commit/2bc91d4b3660b5ed6086f960121b8d433c7891e8)，并调整了同步后的目录刷新范围；这不是对 v0.5.5 的整版升级。这两项改动不在 OpenlistSync [v0.4.0 发行版](https://github.com/syscc/OpenlistSync/releases/tag/v0.4.0)中。
+已跟进上游 [TaoSync v0.5.5](https://github.com/dr34m-cn/taosync/releases/tag/v0.5.5)。
 
 **如果好用，请 Star！非常感谢！**  [GitHub](https://github.com/syscc/OpenlistSync)  [DockerHub](https://hub.docker.com/r/syscc/openlistsync)
 
