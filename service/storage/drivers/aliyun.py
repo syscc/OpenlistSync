@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
+from http.cookiejar import DefaultCookiePolicy
 from datetime import datetime, timezone
 
 import requests
@@ -274,6 +275,7 @@ class AliyunDriveDriver(StorageDriver):
         self.load_config = load_config
         self.auth_version = int(auth_version) if auth_version is not None else None
         self.session = requests.Session()
+        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self.session.mount("http://", _TransferAdapter(pool_maxsize=100))
         self.session.mount("https://", _TransferAdapter(pool_maxsize=100))
         self.refresh_lock = refresh_lock or threading.Lock()
@@ -417,9 +419,12 @@ class AliyunDriveDriver(StorageDriver):
                     timeout=(30, 60),
                     allow_redirects=False,
                 )
-            data = _response_json(response)
-            if not 200 <= response.status_code < 300 or not data.get('access_token'):
-                raise RuntimeError(f'Aliyun OAuth failed: HTTP {response.status_code}')
+            try:
+                data = _response_json(response)
+                if not 200 <= response.status_code < 300 or not data.get('access_token'):
+                    raise RuntimeError(f'Aliyun OAuth failed: HTTP {response.status_code}')
+            finally:
+                response.close()
             self.access_token = data["access_token"]
             if data.get("refresh_token"):
                 self.refresh_token = data["refresh_token"]
@@ -464,9 +469,14 @@ class AliyunDriveDriver(StorageDriver):
                     "Aliyun slow API %s: rate_wait=%.2fs request=%.2fs",
                     endpoint, rate_wait, request_duration,
                 )
-        result = _response_json(response)
-        code = str(result.get("code") or "")
-        token_invalid = response.status_code == 401 or code in {
+        try:
+            status_code = response.status_code
+            result = _response_json(response)
+            retry_after_header = response.headers.get("Retry-After", 0) if hasattr(response, "headers") else 0
+            code = str(result.get("code") or "")
+        finally:
+            response.close()
+        token_invalid = status_code == 401 or code in {
             "AccessTokenInvalid",
             "AccessTokenExpired",
             "I400JD",
@@ -474,17 +484,17 @@ class AliyunDriveDriver(StorageDriver):
         if token_invalid and auth_retry:
             self._refresh_access_token(force=True, invalid_token=request_token)
             return self._request(endpoint, data, method, auth_retry=False, attempt=attempt)
-        if response.status_code == 429 or 500 <= response.status_code < 600:
+        if status_code == 429 or 500 <= status_code < 600:
             if attempt < 3:
                 retry_after = 0
                 try:
-                    retry_after = float(response.headers.get("Retry-After", 0))
+                    retry_after = float(retry_after_header)
                 except (AttributeError, TypeError, ValueError):
                     pass
                 time.sleep(max(retry_after, 2 ** attempt))
                 return self._request(endpoint, data, method, auth_retry, attempt + 1)
-        if not 200 <= response.status_code < 300 or code:
-            raise AliyunAPIError(f'Aliyun API request failed: HTTP {response.status_code}', code)
+        if not 200 <= status_code < 300 or code:
+            raise AliyunAPIError(f'Aliyun API request failed: HTTP {status_code}', code)
         return result
 
     def _ensure_drive(self, *, strict=False):
@@ -764,10 +774,10 @@ class AliyunDriveDriver(StorageDriver):
         if not url:
             raise RuntimeError("Aliyun did not return a download URL")
         response = self.session.get(url, stream=True, timeout=(30, 300))
-        response.raise_for_status()
-        size = int(item.get("size") or response.headers.get("Content-Length") or 0)
-        done = 0
         try:
+            response.raise_for_status()
+            size = int(item.get("size") or response.headers.get("Content-Length") or 0)
+            done = 0
             for chunk in response.iter_content(1024 * 1024):
                 check_cancel(cancel)
                 if not chunk:

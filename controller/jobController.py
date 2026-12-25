@@ -59,7 +59,7 @@ class Job(BaseHandler):
     def get(self, req):
         if 'id' in req:
             if 'current' in req:
-                return jobService.getJobCurrent(req['id'], req.get('status', None))
+                return jobService.getJobCurrent(req['id'], req.get('status', None), req.get('pageNum'), req.get('pageSize'))
             return taskService.getTaskList(req)
         elif 'taskId' in req:
             return taskService.getTaskItemList(req)

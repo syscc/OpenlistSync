@@ -364,7 +364,7 @@ def getJobList(req):
     return {'jobList': data_list, 'dataList': data_list}
 
 
-def getJobCurrent(jobId, status=None):
+def getJobCurrent(jobId, status=None, pageNum=None, pageSize=None):
     """
     获取当前作业正在执行中的任务的详情
     :param jobId:
@@ -377,5 +377,5 @@ def getJobCurrent(jobId, status=None):
         if status is None:
             return taskClient.getCurrent()
         else:
-            return taskClient.getCurrentByStatus(int(status))
+            return taskClient.getCurrentByStatus(int(status), pageNum, pageSize)
     return None

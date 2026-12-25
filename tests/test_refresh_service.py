@@ -100,7 +100,7 @@ class RefreshAfterTaskTests(unittest.TestCase):
         refreshService._recent_refresh.clear()
         refreshService.notifyService.sendNotify.reset_mock()
         with mock.patch.dict(os.environ, env), \
-                mock.patch('service.openlist.openlistClient.requests.request', side_effect=respond) as http:
+                mock.patch('service.openlist.openlistClient.requests.Session.request', side_effect=respond) as http:
             refreshService.openlistService.getClientById.return_value = OpenListClient(url, None)
             refreshService.refresh_after_task(job, 2)
         self.assertEqual(('get', url + '/api/me'), http.call_args_list[0].args)

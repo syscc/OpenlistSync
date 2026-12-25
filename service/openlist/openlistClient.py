@@ -1,4 +1,8 @@
+import threading
+from http.cookiejar import DefaultCookiePolicy
+
 import requests
+from requests.adapters import HTTPAdapter
 
 from common.LNG import G
 from common.intervalGate import IntervalGate
@@ -20,7 +24,29 @@ class OpenListClient:
         self.openlistId = openlistId
         self.token = token
         self.waitGate = IntervalGate()
-        self.getUser()
+        self._session = requests.Session()
+        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=128)
+        self._session.mount('http://', adapter)
+        self._session.mount('https://', adapter)
+        self._session_condition = threading.Condition()
+        self._active_requests = 0
+        self._closed = False
+        try:
+            self.getUser()
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        """Stop new requests and close the pool after in-flight requests finish."""
+        with self._session_condition:
+            if self._closed:
+                return
+            self._closed = True
+            while self._active_requests:
+                self._session_condition.wait()
+            self._session.close()
 
     def req(self, method, url, data=None, params=None):
         res = {
@@ -33,19 +59,32 @@ class OpenListClient:
             headers = {
                 'Authorization': self.token
             }
+        with self._session_condition:
+            if self._closed:
+                raise RuntimeError('OpenList client is closed')
+            self._active_requests += 1
         try:
-            r = requests.request(method, self.url + url, json=data, params=params, headers=headers, timeout=(60, 300))
-            if r.status_code == 200:
-                res = r.json()
-            else:
-                res['code'] = r.status_code
-                res['message'] = G('code_not_200')
+            response = self._session.request(
+                method, self.url + url, json=data, params=params, headers=headers, timeout=(60, 300))
+            try:
+                if response.status_code == 200:
+                    res = response.json()
+                else:
+                    res['code'] = response.status_code
+                    res['message'] = G('code_not_200')
+            finally:
+                response.close()
         except Exception as e:
             if 'Invalid URL' in str(e):
                 raise Exception(G('address_incorrect'))
             elif 'Max retries' in str(e):
                 raise Exception(G('openlist_connect_fail'))
             raise Exception(e)
+        finally:
+            with self._session_condition:
+                self._active_requests -= 1
+                if not self._active_requests:
+                    self._session_condition.notify_all()
         if res['code'] != 200:
             if res['code'] == 401:
                 raise Exception(G('openlist_un_auth'))

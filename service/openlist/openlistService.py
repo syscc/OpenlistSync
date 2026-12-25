@@ -53,9 +53,14 @@ def updateClient(openlist):
             client = OpenListClient(url, token, openlistId)
             data.update(token=token, userName=client.user)
         limiter = engineService.getCopyLimiter(openlistId)
-        limiter.resize(value, lambda: openlistMapper.updateOpenlist(data))
-        if client is not None:
-            engineService.clientList[openlistId] = client
+        try:
+            limiter.resize(value, lambda: openlistMapper.updateOpenlist(data))
+            if client is not None:
+                engineService.replaceClient(openlistId, client)
+                client = None
+        finally:
+            if client is not None:
+                client.close()
 
 
 def addClient(openlist):
@@ -64,10 +69,13 @@ def addClient(openlist):
     token = openlist['token'].strip()
     value = engineService.validateCopyConcurrency(openlist.get('copyConcurrency', getConfig()['server'].get('max_copy', 5)))
     client = OpenListClient(url, token)
-    openlistMapper.addOpenlist({
-        'remark': openlist['remark'] if (openlist['remark'] or '').strip() else None,
-        'url': url, 'userName': client.user, 'token': token, 'copyConcurrency': value,
-    })
+    try:
+        openlistMapper.addOpenlist({
+            'remark': openlist['remark'] if (openlist['remark'] or '').strip() else None,
+            'url': url, 'userName': client.user, 'token': token, 'copyConcurrency': value,
+        })
+    finally:
+        client.close()
 
 
 def removeClient(openlistId):

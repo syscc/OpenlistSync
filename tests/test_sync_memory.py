@@ -22,6 +22,44 @@ class SyncMemoryTests(unittest.TestCase):
         task.isRetry = task.breakFlag = task.scanFinish = task.scanFailed = task.sourceScanFailed = False
         return task
 
+    def test_copy_worker_construction_failure_is_recorded_and_removed(self):
+        task = self.task()
+        task.copyHook = mock.Mock()
+        item = jobClient.CopyItem('/s/', '/d/', 'file', 1, 0, task)
+        item.doingKey = 1
+        task.doing[item.doingKey] = item
+        limiter = mock.Mock()
+        item.heldPermits = [limiter]
+        with mock.patch.object(jobClient.threading, 'Thread', side_effect=MemoryError('thread allocation failed')):
+            self.assertFalse(item.doByThread())
+        self.assertEqual(7, item.status)
+        self.assertNotIn(item.doingKey, task.doing)
+        limiter.release.assert_called_once_with()
+        task.copyHook.assert_called_once()
+        self.assertEqual(7, task.copyHook.call_args.args[5])
+
+    def test_paginated_selected_detail_keeps_count_and_page(self):
+        task = self.task()
+        for index in range(3):
+            task.finish.append({
+                'srcPath': '/s/', 'dstPath': '/d/', 'isPath': 0, 'fileName': str(index),
+                'fileSize': 3, 'status': 2, 'type': 0, 'errMsg': None, 'createTime': index,
+            })
+        page = task.getCurrentByStatus(2, 2, 1)
+        self.assertEqual(3, page['count'])
+        self.assertEqual(['1'], [row['fileName'] for row in page['dataList']])
+
+    def test_other_status_pagination_preserves_status_group_order(self):
+        task = self.task()
+        task.finish = [
+            {'status': 4, 'fileSize': 1, 'createTime': 30, 'type': 0, 'fileName': 'four-late'},
+            {'status': 3, 'fileSize': 1, 'createTime': 20, 'type': 0, 'fileName': 'three'},
+            {'status': 4, 'fileSize': 1, 'createTime': 10, 'type': 0, 'fileName': 'four-early'},
+        ]
+        page = task.getCurrentByStatus(-1, 1, 3)
+        self.assertEqual(3, page['count'])
+        self.assertEqual(['four-early', 'four-late', 'three'], [row['fileName'] for row in page['dataList']])
+
     def test_progress_and_selected_detail_preserve_legacy_buckets_and_order(self):
         task = self.task()
         task.isRetry = True

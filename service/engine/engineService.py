@@ -13,6 +13,7 @@ copyLimiters = {}
 activeRuns = {}
 quarantinedEngines = {}
 builtinTasks = {}
+retiredClients = {}
 
 
 def acquireJobView(engineId, lookup):
@@ -51,6 +52,10 @@ def releaseJobView(engineId):
             activeRuns[engineId] -= 1
             if not activeRuns[engineId]:
                 del activeRuns[engineId]
+                for client in retiredClients.pop(engineId, ()):
+                    close = getattr(client, 'close', None)
+                    if close is not None:
+                        close()
 
 
 def requireNotQuarantined(engineId):
@@ -172,10 +177,29 @@ def getClientById(engineId):
         return clientList[engineId]
 
 
+def replaceClient(engineId, client):
+    engineId = validateId(engineId)
+    with engineLock(engineId):
+        old = clientList.get(engineId)
+        clientList[engineId] = client
+        _retireClient(engineId, old)
+
+
+def _retireClient(engineId, client):
+    if client is None:
+        return
+    if activeRuns.get(engineId):
+        retiredClients.setdefault(engineId, []).append(client)
+        return
+    close = getattr(client, 'close', None)
+    if close is not None:
+        close()
+
+
 def invalidateClient(engineId):
     engineId = validateId(engineId)
     with engineLock(engineId):
-        clientList.pop(engineId, None)
+        _retireClient(engineId, clientList.pop(engineId, None))
 
 
 def getChildPath(engineId, path):

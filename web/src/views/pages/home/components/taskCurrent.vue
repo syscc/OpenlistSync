@@ -25,24 +25,26 @@ const loading = ref(false);
 const loadingTask = ref(false);
 const cuTaskSelect = ref(1);
 const cuTaskList = ref([]);
+const cuTaskCount = ref(0);
 const toTableParams = ref({
   pageSize: 10,
   pageNum: 1,
 });
 const current = ref(null);
 let timer = null;
+let activeTaskListKey = null;
+let pendingTaskList = false;
+let taskListRetryUntil = 0;
+let currentGeneration = 0;
+let disposed = false;
 
 const toTable = computed(() => {
-  const count = cuTaskList.value.length;
-  let dataList = [];
-  if (count !== 0) {
-    const startIndex = (toTableParams.value.pageNum - 1) * toTableParams.value.pageSize;
-    dataList = cuTaskList.value.slice(startIndex, startIndex + toTableParams.value.pageSize);
+  if (cuTaskSelect.value === 1) {
+    const count = cuTaskList.value.length;
+    const start = (toTableParams.value.pageNum - 1) * toTableParams.value.pageSize;
+    return { dataList: cuTaskList.value.slice(start, start + toTableParams.value.pageSize), count };
   }
-  return {
-    dataList,
-    count,
-  };
+  return { dataList: cuTaskList.value, count: cuTaskCount.value };
 });
 
 const formatSeconds = (seconds) => {
@@ -98,22 +100,45 @@ const hide = () => {
 };
 
 const getTaskList = () => {
-  if (current.value === null || loadingTask.value || cuTaskSelect.value === 1) {
+  if (disposed || current.value === null || cuTaskSelect.value === 1 || Date.now() < taskListRetryUntil) {
+    return;
+  }
+  const status = cuTaskSelect.value;
+  const pageNum = toTableParams.value.pageNum;
+  const pageSize = toTableParams.value.pageSize;
+  const requestKey = `${currentGeneration}:${status}:${pageNum}:${pageSize}`;
+  if (loadingTask.value) {
+    if (activeTaskListKey !== requestKey) pendingTaskList = true;
     return;
   }
   loadingTask.value = true;
-  jobGetTaskCurrent({
-    id: props.jobId,
-    status: cuTaskSelect.value,
-  })
+  activeTaskListKey = requestKey;
+  jobGetTaskCurrent({ id: props.jobId, status, pageNum, pageSize })
     .then((res) => {
-      cuTaskList.value = res.data || [];
-      loadingTask.value = false;
+      const currentKey = `${currentGeneration}:${cuTaskSelect.value}:${toTableParams.value.pageNum}:${toTableParams.value.pageSize}`;
+      if (disposed || requestKey !== currentKey) return;
+      taskListRetryUntil = 0;
+      if (Array.isArray(res.data)) {
+        cuTaskList.value = res.data;
+        cuTaskCount.value = res.data.length;
+      } else {
+        cuTaskList.value = res.data?.dataList || [];
+        cuTaskCount.value = res.data?.count || 0;
+      }
     })
     .catch(() => {
-      setTimeout(() => {
-        loadingTask.value = false;
-      }, 9973);
+      const currentKey = `${currentGeneration}:${cuTaskSelect.value}:${toTableParams.value.pageNum}:${toTableParams.value.pageSize}`;
+      if (!disposed && requestKey === currentKey) taskListRetryUntil = Date.now() + 9973;
+    })
+    .finally(() => {
+      loadingTask.value = false;
+      activeTaskListKey = null;
+      if (disposed) return;
+      const currentKey = `${currentGeneration}:${cuTaskSelect.value}:${toTableParams.value.pageNum}:${toTableParams.value.pageSize}`;
+      if (pendingTaskList || currentKey !== requestKey) {
+        pendingTaskList = false;
+        getTaskList();
+      }
     });
 };
 
@@ -121,6 +146,9 @@ const dealWithCurrent = (nextCurrent) => {
   if (nextCurrent === null) {
     if (current.value !== null) {
       hide();
+      currentGeneration += 1;
+      taskListRetryUntil = 0;
+      pendingTaskList = false;
     }
     current.value = null;
     setTimeout(() => {
@@ -129,11 +157,19 @@ const dealWithCurrent = (nextCurrent) => {
   } else {
     if (current.value === null) {
       show();
+      currentGeneration += 1;
+      taskListRetryUntil = 0;
+      pendingTaskList = false;
+    } else if (String(current.value.createTime) !== String(nextCurrent.createTime)) {
+      currentGeneration += 1;
+      taskListRetryUntil = 0;
+      pendingTaskList = false;
     }
     nextCurrent.durationText = formatSeconds(nextCurrent.duration);
     const calcs = calcSpeedAndSize(nextCurrent);
     if (cuTaskSelect.value === 1) {
       cuTaskList.value = nextCurrent.doingTask;
+      cuTaskCount.value = nextCurrent.doingTask.length;
     }
     current.value = {
       ...nextCurrent,
@@ -153,12 +189,14 @@ const getCurrent = () => {
     id: props.jobId,
   })
     .then((res) => {
-      dealWithCurrent(res.data);
+      if (!disposed) dealWithCurrent(res.data);
     })
     .catch(() => {
-      setTimeout(() => {
-        loading.value = false;
-      }, 9973);
+      if (!disposed) {
+        setTimeout(() => {
+          if (!disposed) loading.value = false;
+        }, 9973);
+      }
     });
 };
 
@@ -182,16 +220,22 @@ const changeTaskCu = (status) => {
   }
   cuTaskSelect.value = status;
   toTableParams.value.pageNum = 1;
+  taskListRetryUntil = 0;
   if (status === 1) {
     cuTaskList.value = current.value?.doingTask || [];
-  } else {
-    cuTaskList.value = [];
-    getTaskList();
+    cuTaskCount.value = cuTaskList.value.length;
+    pendingTaskList = false;
+    return;
   }
+  cuTaskList.value = [];
+  cuTaskCount.value = 0;
+  getTaskList();
 };
 
 const pageChange = (val) => {
   toTableParams.value = val;
+  taskListRetryUntil = 0;
+  getTaskList();
 };
 
 const abortJob = () => {
@@ -218,6 +262,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  pendingTaskList = false;
+  taskListRetryUntil = 0;
   endRefresh();
 });
 

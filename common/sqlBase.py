@@ -1,6 +1,7 @@
 import logging
 import sqlite3
 import threading
+from collections.abc import Mapping
 from functools import wraps
 
 from common.LNG import G
@@ -57,16 +58,21 @@ def fetchall_to_table(conn, query, params=()):
 def fetchall_to_page(sql, params=None):
     if params is None:
         params = {}
-    sql_end = ''
-    pageSize = params['pageSize'] if 'pageSize' in params else None
-    pageNum = params['pageNum'] if 'pageNum' in params else None
+    elif not isinstance(params, Mapping):
+        return fetchall_to_table(sql, params)
+    params = dict(params)
+    pageSize = params.get('pageSize')
+    pageNum = params.get('pageNum')
     if pageNum is None or pageSize is None:
         return fetchall_to_table(sql, params)
-    else:
-        sql_end += ' limit :pageSize offset :offset'
-        params['offset'] = (int(pageNum) - 1) * int(pageSize)
-    rst = fetchall_to_table(sql + sql_end, params)
-    count = fetch_first_val(sql.replace('*', 'count(id)'), params)
+    pageSize = max(1, int(pageSize))
+    pageNum = max(1, int(pageNum))
+    query_params = {key: value for key, value in params.items()
+                    if key not in ('pageSize', 'pageNum', 'offset')}
+    page_params = dict(query_params, pageSize=pageSize, offset=(pageNum - 1) * pageSize)
+    rst = fetchall_to_table(sql.rstrip(';') + ' limit :pageSize offset :offset', page_params)
+    count_sql = 'select count(*) from (' + sql.rstrip(';') + ') as _page_count'
+    count = fetch_first_val(count_sql, query_params)
     return {
         'list': rst,
         'count': count

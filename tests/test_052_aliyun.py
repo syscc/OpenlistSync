@@ -21,6 +21,17 @@ class Aliyun052Tests(unittest.TestCase):
         driver.session.put = Mock(side_effect=AssertionError("unexpected part"))
         return driver
 
+    def test_download_closes_response_when_status_check_fails(self):
+        driver = self.driver()
+        driver._resolve = Mock(return_value={"type": "file", "file_id": "file", "size": 1})
+        driver._request = Mock(return_value={"url": "https://download.invalid/file"})
+        response = Mock()
+        response.raise_for_status.side_effect = RuntimeError("bad response")
+        driver.session.get = Mock(return_value=response)
+        with self.assertRaises(RuntimeError):
+            driver.download("/file", io.BytesIO())
+        response.close.assert_called_once_with()
+
     def test_threshold_contract_and_strict_boundary(self):
         for settings, threshold in (({}, 10 * 1024**2), ({"rapid_upload_min_mb": 2}, 2 * 1024**2),
                                     *(({"rapid_upload_threshold": {"value": 3, "unit": unit}}, 3 * factor)

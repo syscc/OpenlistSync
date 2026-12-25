@@ -157,6 +157,8 @@ def _reconcile_current_schema(cursor):
 @sqlBase.connect_sql
 def init_sql(conn):
     cuVersion = SCHEMA_VERSION
+    conn.execute('PRAGMA journal_mode=WAL')
+    conn.execute('PRAGMA synchronous=NORMAL')
     cursor = conn.cursor()
     # sqlite3 does not implicitly start a transaction for DDL.
     cursor.execute('begin immediate')

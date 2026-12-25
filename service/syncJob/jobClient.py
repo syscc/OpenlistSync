@@ -2,6 +2,7 @@
 @Author：dr34m
 @Date  ：2024/7/11 12:14 
 """
+import heapq
 import json
 import logging
 import math
@@ -117,8 +118,18 @@ class CopyItem:
         self.heldPermits = []
 
     def doByThread(self):
-        doThread = threading.Thread(target=self.doIt)
-        doThread.start()
+        try:
+            doThread = threading.Thread(target=self.doIt)
+            doThread.start()
+        except Exception as exc:
+            self.status = 7
+            self.errMsg = 'Copy worker failed to start: ' + type(exc).__name__ + (': ' + str(exc) if str(exc) else '')
+            for limiter in reversed(self.heldPermits):
+                limiter.release()
+            self.heldPermits.clear()
+            self.endIt()
+            return False
+        return True
 
     def doIt(self):
         acquired = self.heldPermits
@@ -345,8 +356,80 @@ class JobTask:
     def getCurrent(self):
         return self._readCurrent(None)
 
-    def getCurrentByStatus(self, status):
-        return self._readCurrent(status)
+    def getCurrentByStatus(self, status, pageNum=None, pageSize=None):
+        if pageNum is None or pageSize is None:
+            return self._readCurrent(status)
+        pageNum = max(1, int(pageNum))
+        pageSize = max(1, int(pageSize))
+        return self._readCurrentPage(int(status), (pageNum - 1) * pageSize, pageSize)
+
+    def _readCurrentPage(self, requested, start, pageSize):
+        """Collect only a bounded window for a status detail request."""
+        limit = start + pageSize
+        groups = {}
+        order = []
+        count = 0
+        sequence = 0
+
+        def add(group, row):
+            nonlocal count, sequence
+            count += 1
+            if group not in groups:
+                groups[group] = []
+                order.append(group)
+            sequence += 1
+            key = (row.get('createTime') or 0, sequence)
+            heap = groups[group]
+            entry = (-key[0], -key[1], row)
+            if len(heap) < limit:
+                heapq.heappush(heap, entry)
+            elif (key[0], key[1]) < (-heap[0][0], -heap[0][1]):
+                heapq.heapreplace(heap, entry)
+
+        def match(status):
+            return -1 if status in _OTHER_STATUSES else status
+
+        def add_copy(item):
+            status = item.status
+            if match(status) != requested:
+                return
+            add(status if requested == -1 else requested, {
+                'srcPath': item.srcPath, 'dstPath': item.dstPath, 'isPath': 0,
+                'fileName': item.fileName, 'fileSize': item.fileSize, 'status': status,
+                'type': item.copyType, 'progress': item.progress, 'errMsg': item.errMsg,
+                'rapidUpload': getattr(item, 'rapidUpload', 0),
+                'originalItemId': getattr(item, 'originalItemId', None),
+                'createTime': item.createTime,
+            })
+
+        for item in self.waiting.copy():
+            add_copy(item)
+        if self.isRetry and requested == 0:
+            with self.retryQueueLock:
+                for item in self.retryItems:
+                    add(0, {
+                        'srcPath': item.get('srcPath'), 'dstPath': item.get('dstPath'), 'isPath': 0,
+                        'fileName': item.get('fileName'), 'fileSize': item.get('fileSize'), 'status': 0,
+                        'type': item.get('type', 0), 'progress': 0, 'errMsg': None,
+                        'createTime': item.get('createTime') or self.createTime,
+                        'originalItemId': item.get('id'), 'rapidUpload': 0,
+                    })
+        for item in list(self.doing.values()):
+            add_copy(item)
+        if requested == -1:
+            for item in self.finish:
+                status = item['status']
+                if match(status) == -1:
+                    add(status, item)
+        else:
+            for item in self.finish:
+                if match(item['status']) == requested:
+                    add(item['status'] if requested == -1 else requested, item)
+
+        rows = []
+        for group in order:
+            rows.extend(entry[2] for entry in sorted(groups[group], key=lambda entry: (-entry[0], -entry[1])))
+        return {'dataList': rows[start:start + pageSize], 'count': count}
 
     def _readCurrent(self, requested):
         """Only materialize rows returned to this caller, never cache them on the run."""
@@ -448,12 +531,7 @@ class JobTask:
                 self.queueNum += 1
                 item.doingKey = self.queueNum
                 self.doing[self.queueNum] = item
-                try:
-                    item.doByThread()
-                except Exception as exc:
-                    item.status, item.errMsg = 7, str(exc)
-                    item.endIt()
-                    raise
+                item.doByThread()
 
     def _finishTask(self):
         self.scanThread.join()
