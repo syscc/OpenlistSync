@@ -9,76 +9,78 @@ from unittest import mock
 
 from common.LNG import G
 from service.openlist.openlistClient import OpenListClient
+from service.syncJob import taskService
 from service.webhook import refreshService
 
-JOB_BASE = {'id': 1, 'openlistId': 1, 'srcPath': '/sync/tools', 'dstPath': '/B2/tools:/R2/tools:/oss/tools',
+JOB_BASE = {'id': 1, 'openlistId': 1, 'srcPath': '/sync/tools/', 'dstPath': '/B2/tools/:/R2/tools/:/oss/tools/',
             'remark': '对象存储tools'}
-ENV = {
-    'TVsource': '/media/电视剧',
-    'MOVsource': '/media/电影',
-    'SYNC_MOV_TARGETS': '/115/videos/电影,/ODC/mov{max}/电影',
-    'SYNC_REFRESH_MOV': '/115/videos/电影,/ODC/mov{max}/电影,/videos/电影',
-}
+SYNC_TARGETS = {'SYNC_TV_TARGETS': '/115/videos/电视剧,/ODC/tv{max}/电视剧',
+                'SYNC_MOV_TARGETS': '/115/videos/电影,/ODC/mov{max}/电影'}
+REFRESH_ROOTS = {'SYNC_REFRESH_TV': '/115/videos/电视剧,/videos/电视剧',
+                 'SYNC_REFRESH_MOV': '/115/videos/电影,/videos/电影'}
 
 
 class RefreshAfterTaskTests(unittest.TestCase):
     def setUp(self):
-        self.client = mock.Mock()
-        self.client.filePathList.return_value = []
-        self.env = mock.patch.dict(os.environ, ENV, clear=True)
-        self.env.start()
-        self.addCleanup(self.env.stop)
-        for patcher in (mock.patch.object(refreshService.openlistService, 'getClientById', return_value=self.client),
+        sources = {'TVsource': '/media/电视剧', 'MOVsource': '/media/电影'}
+        for patcher in (mock.patch.dict(os.environ, sources, clear=True),
+                        mock.patch.object(refreshService.openlistService, 'getClientById'),
                         mock.patch.object(refreshService.notifyService, 'getNotifyList',
                                           return_value=[{'id': 1}, {'id': 2, 'onlyFailed': True}]),
                         mock.patch.object(refreshService.notifyService, 'sendNotify'),
                         mock.patch.object(refreshService, '_recent_refresh', {})):
             patcher.start()
             self.addCleanup(patcher.stop)
-        refreshService._recent_refresh.clear()
-        self.sent = {}
 
-    def run_refresh(self, job, status=2, fail_paths=()):
-        calls = []
+    def test_tools_without_matching_sync_targets_skips_all_post_task_listings_and_notifications(self):
+        for targets in (SYNC_TARGETS, {}, {'SYNC_MOV_TARGETS': ' ,;: '}, {'SYNC_TV_TARGETS': '/B2'}):
+            with self.subTest(targets=targets):
+                calls = self.http_refresh(JOB_BASE, {**REFRESH_ROOTS, **targets})
+                self.assertEqual(([], []), (calls, refreshService.notifyService.sendNotify.call_args_list))
 
-        def fake_refresh(client, path):
-            calls.append(path)
-            if path in fail_paths:
-                return False, '404 storage entry not found'
-            return True, None
+    def test_four_successful_files_still_send_only_the_task_completion_notification(self):
+        with mock.patch.dict(os.environ, {**SYNC_TARGETS, **REFRESH_ROOTS}), \
+                mock.patch.object(taskService, 'jobMapper') as mapper, \
+                mock.patch.object(taskService.jobLinkMapper, 'finishAndEnqueue', return_value=True) as finish, \
+                mock.patch.object(taskService, 'syncStats'), \
+                mock.patch.object(taskService.threading.Thread, 'start', lambda thread: thread.run()):
+            mapper.getJobByTaskId.return_value = JOB_BASE
+            taskService.updateJobTaskStatus(1, 2, taskList={2: [{'fileSize': 1}] * 4, 7: [], -1: []})
+        finish.assert_called_once_with(1, 2, None, mock.ANY)
+        title = G('task_end_msg_title').format(JOB_BASE['remark'] + ': ' + G('task_status')[2])
+        content = G('task_end_msg_content').format(JOB_BASE['srcPath'], JOB_BASE['dstPath'].replace(':', '、'), 4, 4, 0)
+        refreshService.notifyService.sendNotify.assert_called_once_with({'id': 1}, title, content, False)
 
-        with mock.patch.object(refreshService, '_refresh_path', side_effect=fake_refresh):
-            refreshService.refresh_after_task(job, status)
-        for call in refreshService.notifyService.sendNotify.call_args_list:
-            self.sent = {'title': call.args[1], 'content': call.args[2]}
-        return calls
-
-    def test_job_outside_sync_targets_refreshes_only_its_destinations(self):
-        calls = self.run_refresh(dict(JOB_BASE))
-        self.assertEqual(['/B2/tools/', '/R2/tools/', '/oss/tools/'], calls)
-        self.assertEqual(G('refresh_success_title'), self.sent['title'])
+    def test_no_usable_refresh_roots_skips_even_a_possible_dynamic_target_lookup(self):
+        job = dict(JOB_BASE, dstPath='/115/disk7/电影/Film', remark='Film')
+        for roots in (None, '', '  ', ' ,;: '):
+            with self.subTest(roots=roots):
+                env = {'SYNC_MOV_TARGETS': '/115/disk{max}/电影', 'SYNC_REFRESH_TV': '/wrong-kind'}
+                if roots is not None:
+                    env['SYNC_REFRESH_MOV'] = roots
+                calls = self.http_refresh(job, env, directories={'/115': ['disk7']})
+                self.assertEqual(([], []), (calls, refreshService.notifyService.sendNotify.call_args_list))
 
     def test_short_source_path_does_not_produce_second_level_segment(self):
-        calls = self.run_refresh(dict(JOB_BASE))
-        self.assertFalse([p for p in calls if '/s/' in p], calls)
+        env = {'SYNC_MOV_TARGETS': '/B2', 'SYNC_REFRESH_MOV': '/view'}
+        self.assertEqual(['/view/对象存储tools'], self.http_refresh(JOB_BASE, env))
 
-    def test_job_inside_sync_targets_uses_sync_refresh_paths(self):
-        job = dict(JOB_BASE, srcPath='/media/电影/2024/某电影', dstPath='/115/videos/电影/2024/某电影', remark='某电影')
-        calls = self.run_refresh(job)
-        self.assertIn('/115/videos/电影/2024/某电影/', calls)
-        self.assertIn('/videos/电影/2024/某电影/', calls)
+    def test_movie_match_refreshes_only_the_configured_movie_paths(self):
+        paths = ['/115/videos/电影/2024/某电影', '/videos/电影/2024/某电影']
+        job = dict(JOB_BASE, srcPath='/media/电影/2024/某电影/',
+                   dstPath=paths[0] + '/:' + JOB_BASE['dstPath'], remark='某电影')
+        self.assertEqual(paths, self.http_refresh(job, {**SYNC_TARGETS, **REFRESH_ROOTS}))
+        self.assert_notified(ok=paths)
 
-    def test_sync_refresh_paths_kept_when_sync_targets_not_configured(self):
-        with mock.patch.dict(os.environ, {'SYNC_MOV_TARGETS': ''}):
-            calls = self.run_refresh(dict(JOB_BASE))
-        self.assertIn('/115/videos/电影/对象存储tools/', calls)
-        self.assertIn('/oss/tools/', calls)
-
-    def test_storage_entry_404_is_filtered_when_another_path_succeeds(self):
-        job = dict(JOB_BASE, srcPath='/media/电影/某电影', dstPath='/115/videos/电影/某电影', remark='某电影')
-        calls = self.run_refresh(job, fail_paths=('/videos/电影/某电影/',))
-        self.assertIn('/videos/电影/某电影/', calls)
-        self.assertEqual(G('refresh_success_title'), self.sent['title'])
+    def test_tv_match_lists_only_the_configured_show_paths_and_refreshes_their_seasons(self):
+        shows = ['/115/videos/电视剧/国产/某剧', '/videos/电视剧/国产/某剧']
+        seasons = [shows[0] + '/Season 1', shows[0] + '/Season 2', shows[1] + '/Season 3']
+        job = dict(JOB_BASE, srcPath='/media/电视剧/国产/某剧/',
+                   dstPath=shows[0] + '/:' + JOB_BASE['dstPath'], remark='某剧')
+        directories = {shows[0]: ['Season 2', 'Extras', 'Season 1'], shows[1]: ['Season 3']}
+        calls = self.http_refresh(job, {**SYNC_TARGETS, **REFRESH_ROOTS}, directories=directories)
+        self.assertEqual(shows + seasons, calls)
+        self.assert_notified(ok=seasons)
 
     def http_refresh(self, job, env, *, directories=None, errors=None):
         """Exercise both filePathList and fileListApi through the real OpenList response parser."""
@@ -121,7 +123,10 @@ class RefreshAfterTaskTests(unittest.TestCase):
                          refreshService.notifyService.sendNotify.call_args_list)
 
     def test_missing_real_destination_notifies_both_channels_despite_success(self):
-        self.http_refresh(JOB_BASE, {}, errors={'/R2/tools': (404, 'object not found')})
+        job = dict(JOB_BASE, remark='tools')
+        calls = self.http_refresh(job, {'SYNC_MOV_TARGETS': '/R2', 'SYNC_REFRESH_MOV': '/R2,/view'},
+                                  errors={'/R2/tools': (404, 'object not found')})
+        self.assertEqual(['/R2/tools', '/view/tools'], calls)
         self.assert_notified(failed=[('/R2/tools', '404 storage entry not found')])
 
     def test_only_optional_missing_is_covered_for_both_error_spellings(self):
@@ -130,27 +135,27 @@ class RefreshAfterTaskTests(unittest.TestCase):
         for error in [(404, 'missing'), (500, 'driver：Object Not Found')]:
             with self.subTest(error=error):
                 self.http_refresh(job, env, errors={'/view/Film': error})
-                self.assert_notified(ok=['/index/Film', '/store/Film'])
+                self.assert_notified(ok=['/index/Film'])
 
     def test_other_optional_error_is_not_filtered_even_if_another_candidate_succeeds(self):
         job = dict(JOB_BASE, dstPath='/store/Film', remark='Film')
-        env = {'SYNC_MOV_TARGETS': '/store', 'SYNC_REFRESH_MOV': '/view,/index'}
+        env = {'SYNC_MOV_TARGETS': '/store', 'SYNC_REFRESH_MOV': '/view,/index,/store'}
         other_error = 'storage entry not found in index: permission denied'
         self.http_refresh(job, env, errors={'/view/Film': (404, 'missing'), '/index/Film': (500, other_error)})
         self.assert_notified(failed=[('/index/Film', G('openlist_fail_code_reason').format(500, other_error))])
 
     def test_all_failed_reports_each_optional_and_actual_path(self):
         job = dict(JOB_BASE, dstPath='/store/Film', remark='Film')
-        env = {'SYNC_MOV_TARGETS': '/store', 'SYNC_REFRESH_MOV': '/view,/index'}
+        env = {'SYNC_MOV_TARGETS': '/store', 'SYNC_REFRESH_MOV': '/view,/index,/store'}
         paths = ['/view/Film', '/index/Film', '/store/Film']
         self.http_refresh(job, env, errors=dict.fromkeys(paths, (404, 'missing')))
         self.assert_notified(failed=[(p, '404 storage entry not found') for p in paths])
 
     def test_normalized_destination_wins_over_environment_candidate_seen_first(self):
         job = dict(JOB_BASE, dstPath='/store/Film/:/store//Film:/other/Film', remark='Film')
-        calls = self.http_refresh(job, {'SYNC_MOV_TARGETS': '/store', 'SYNC_REFRESH_MOV': '/store'},
+        calls = self.http_refresh(job, {'SYNC_MOV_TARGETS': '/store/', 'SYNC_REFRESH_MOV': '/store/,/store//;/view'},
                                   errors={'/store/Film': (404, 'not found')})
-        self.assertEqual(['/store/Film', '/other/Film'], calls)
+        self.assertEqual(['/store/Film', '/view/Film'], calls)
         self.assert_notified(failed=[('/store/Film', '404 storage entry not found')])
 
     def test_dst_only_refreshes_its_own_candidates_but_recognizes_a_real_path(self):
@@ -164,8 +169,37 @@ class RefreshAfterTaskTests(unittest.TestCase):
         job = dict(JOB_BASE, srcPath='/media/电影/2024/Film', dstPath='/target/Film:/other/Film', remark='Film')
         self.assertEqual(['/media/电影/2024/Film'], self.http_refresh(job, {'DST_MOV_TARGETS': '/target'}))
 
+    def test_explicit_sync_tv_season_404_requires_its_exact_destination_parent(self):
+        root = '/115/videos/电视剧'
+        show = root + '/某剧'
+        primary, backup = show + '/Season 1', '/videos/电视剧/某剧/Season 1'
+        env = {'SYNC_TV_TARGETS': root, 'SYNC_REFRESH_TV': REFRESH_ROOTS['SYNC_REFRESH_TV']}
+        for dst, missing, required in [(show + '/', primary, True), (show + '/', backup, False),
+                                       ('/115//videos/电视剧/某剧//', primary, True),
+                                       (root + '/某/', primary, False), (root + '/', primary, False)]:
+            with self.subTest(dst=dst, missing=missing):
+                job = dict(JOB_BASE, srcPath='/media/电视剧/某剧/', dstPath=dst, remark='Season 1')
+                calls = self.http_refresh(job, env, errors={missing: (404, 'not found')})
+                self.assertEqual([primary, backup], calls)
+                if required:
+                    self.assert_notified(failed=[(missing, '404 storage entry not found')])
+                else:
+                    self.assert_notified(ok=[primary if missing == backup else backup])
+
+    def test_actual_parent_does_not_make_dst_movies_or_nonseason_children_required(self):
+        for mode, kind, source, name in [('DST', 'TV', '/media/电视剧', 'Season 1'),
+                                         ('SYNC', 'MOV', '/media/电影', 'Season 1'),
+                                         ('SYNC', 'TV', '/media/电视剧', 'Season 1 Extras')]:
+            with self.subTest(mode=mode, kind=kind, name=name):
+                job = dict(JOB_BASE, srcPath=source + '/Show/', dstPath='/primary/Show/', remark=name)
+                env = {f'{mode}_{kind}_TARGETS': '/primary', f'{mode}_REFRESH_{kind}': '/primary,/backup'}
+                primary, backup = '/primary/Show/' + name, '/backup/Show/' + name
+                calls = self.http_refresh(job, env, errors={primary: (404, 'not found')})
+                self.assertEqual({primary, backup}, set(calls))
+                self.assert_notified(ok=[backup])
+
     def test_season_inherits_real_destination_and_merges_with_an_explicit_season(self):
-        env = {'SYNC_TV_TARGETS': '/R2', 'SYNC_REFRESH_TV': '/view,/index'}
+        env = {'SYNC_TV_TARGETS': '/R2', 'SYNC_REFRESH_TV': '/view,/index,/R2'}
         job = dict(JOB_BASE, srcPath='/media/电视剧/Show',
                    dstPath='/R2/Show:/index/Show/Season 1:/B2/Show', remark='Show')
         parents = {'/view/Show': ['Season 1'], '/index/Show': ['Season 1'], '/R2/Show': ['Season 1', 'Season 2']}
@@ -185,14 +219,16 @@ class RefreshAfterTaskTests(unittest.TestCase):
                 if dst in ('/115/videos', '/115/videos/', '/115/videos/Film'):
                     expected = ['/dst-view/Film']
                 elif dst == '/115-old':
-                    expected = [dst]
+                    expected = []
                 else:
-                    expected = ['/sync-view/Film', dst.rstrip('/')]
+                    expected = ['/sync-view/Film']
                 self.assertEqual(expected, self.http_refresh(job, env))
 
     def test_unrelated_disk_templates_make_no_openlist_requests_to_that_disk(self):
         env = dict.fromkeys(('DST_MOV_TARGETS', 'SYNC_MOV_TARGETS'), '/115/disk{max}/movies')
-        self.assertEqual(['/B2/tools', '/R2/tools', '/oss/tools'], self.http_refresh(JOB_BASE, env))
+        env['SYNC_REFRESH_MOV'] = '/ODC/mov{max}/电影'
+        self.assertEqual([], self.http_refresh(JOB_BASE, env))
+        refreshService.notifyService.sendNotify.assert_not_called()
 
     def test_confirmed_dst_does_not_probe_other_possible_sync_destination(self):
         env = {'DST_MOV_TARGETS': '/local/movies', 'DST_REFRESH_MOV': '/dst-view',
@@ -202,16 +238,20 @@ class RefreshAfterTaskTests(unittest.TestCase):
 
     def test_dynamic_root_probes_only_possible_matches_and_uses_the_actual_maximum(self):
         env = {'SYNC_MOV_TARGETS': '/115/disk{max}/movies', 'SYNC_REFRESH_MOV': '/view'}
-        for dst, extra in [('/115/disk10/movies/Film', ['/115', '/view/Film']),
-                           ('/115/disk2/movies/Film', ['/115']), ('/115/disk10/movies-old/Film', [])]:
+        for dst, expected in [('/115/disk10/movies/Film', ['/115', '/view/Film']),
+                              ('/115/disk2/movies/Film', ['/115']), ('/115/disk10/movies-old/Film', [])]:
             with self.subTest(dst=dst):
                 job = dict(JOB_BASE, dstPath=dst, remark='Film')
-                self.assertEqual(extra + [dst], self.http_refresh(job, env, directories={'/115': ['disk2', 'disk10']}))
+                self.assertEqual(expected, self.http_refresh(job, env, directories={'/115': ['disk2', 'disk10']}))
+                if '/view/Film' in expected:
+                    self.assert_notified(ok=['/view/Film'])
+                else:
+                    refreshService.notifyService.sendNotify.assert_not_called()
 
     def test_source_beside_media_root_cannot_inject_second_level_into_matched_refresh(self):
         env = {'MOVsource': '/media', 'SYNC_MOV_TARGETS': '/R2', 'SYNC_REFRESH_MOV': '/view'}
         job = dict(JOB_BASE, srcPath='/media-old/2024/Film', dstPath='/R2/Film', remark='Film')
-        self.assertEqual(['/view/Film', '/R2/Film'], self.http_refresh(job, env))
+        self.assertEqual(['/view/Film'], self.http_refresh(job, env))
 
 
 if __name__ == '__main__':

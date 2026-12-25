@@ -1472,7 +1472,8 @@ class NotificationTests(unittest.TestCase):
             'srcPath': '/source/Modern Family (2009)/',
             'dstPath': '/target/Modern Family (2009)/',
         }
-        with mock.patch.dict(os.environ, {}, clear=True), \
+        env = {'SYNC_MOV_TARGETS': '/target,/other-target', 'SYNC_REFRESH_MOV': '/view'}
+        with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(refreshService.openlistService, 'getClientById', return_value=client), \
                 mock.patch.object(refreshService.notifyService, 'getNotifyList', return_value=[{'id': 1}]), \
                 mock.patch.object(refreshService.notifyService, 'sendNotify') as send_mock:

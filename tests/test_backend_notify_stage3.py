@@ -222,8 +222,9 @@ class EventFilterTests(unittest.TestCase):
 
     def test_refresh_uses_its_own_outcome(self):
         job = {'openlistId': 1, 'remark': 'title', 'srcPath': '/src/title', 'dstPath': '/dst/title'}
+        env = {'SYNC_MOV_TARGETS': '/dst', 'SYNC_REFRESH_MOV': '/dst'}
         for ok, status in [(True, 3), (False, 2)]:
-            with self.subTest(ok=ok), mock.patch.dict(os.environ, {}, clear=True), \
+            with self.subTest(ok=ok), mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(refreshService, '_recent_refresh', {}), \
                     mock.patch.object(refreshService.openlistService, 'getClientById'), \
                     mock.patch.object(refreshService, '_refresh_path', return_value=(ok, 'error')):
